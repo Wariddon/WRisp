@@ -285,11 +285,21 @@ impl App {
     }
 }
 
+fn load_icon() -> Option<tao::window::Icon> {
+    let decoder = png::Decoder::new(std::io::Cursor::new(include_bytes!("../assets/icon-64.png")));
+    let mut reader = decoder.read_info().ok()?;
+    let mut buf = vec![0; reader.output_buffer_size()?];
+    let info = reader.next_frame(&mut buf).ok()?;
+    buf.truncate(info.buffer_size());
+    tao::window::Icon::from_rgba(buf, info.width, info.height).ok()
+}
+
 fn main() {
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
     let window = WindowBuilder::new()
         .with_title("WRisp")
+        .with_window_icon(load_icon())
         .with_inner_size(LogicalSize::new(1200.0, 800.0))
         .build(&event_loop)
         .expect("create window");

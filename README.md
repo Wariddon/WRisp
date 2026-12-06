@@ -1,6 +1,8 @@
+<p align="center"><img src="assets/icon.png" width="128" alt="WRisp logo"></p>
+
 # WRisp
 
-A memory-frugal browser shell written in Rust. WRisp owns the window, tabs and memory policy; page rendering is delegated to the system WebView2 engine (Windows).
+**v0.1.0** - first prototype. A memory-frugal browser shell written in Rust. WRisp owns the window, tabs and memory policy; page rendering is delegated to the system WebView2 engine (Windows).
 
 ## Why
 
