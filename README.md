@@ -2,7 +2,7 @@
 
 # WRisp
 
-**v0.3.0** A memory-frugal browser shell written in Rust. WRisp owns the window, tabs and memory policy; page rendering is delegated to the system WebView2 engine (Windows).
+**v0.4.0** A memory-frugal browser shell written in Rust. WRisp owns the window, tabs and memory policy; page rendering is delegated to the system WebView2 engine (Windows).
 
 ## Why
 
@@ -25,6 +25,13 @@ Tuning (environment variables): `WRISP_SLEEP_SECS` (default 30), `WRISP_SUSPEND_
 | WRisp, after destroy stage (1 live tab) | 163 MB |
 
 Notes: single runs, so expect noise. The ad blocker made no measurable difference on these (mostly ad-free) pages. The flags alone changed little. Nearly all the saving comes from the nap stage. Scripts: `bench/bench.ps1` and `bench/bench-variants.ps1`.
+## Interface
+
+Chrome-style layout: tabs live in the title bar next to the window controls (frameless window, drag the empty area, double-click to maximize, resize from the edges). The gear button opens **Settings** (`wrisp://settings`), which is an ordinary tab: it naps and is destroyed like any other, so it costs nothing while closed.
+
+Settings (saved to `%APPDATA%\WRisp\settings.json`): nap and destroy timers, low-RAM reaction, ad blocker, search engine (DuckDuckGo, Google, Bing, Brave), restore tabs, DevTools on/off. The page also shows diagnostics: WRisp memory, free RAM, low-memory mode, blocked count, WebView2 version and the state (awake / napping / asleep) of every tab.
+
+The toolbar memory number is the **private working set** of WRisp and all its helper processes (what Task Manager shows as Memory), not the larger plain working set.
 ## Run
 
 ```powershell

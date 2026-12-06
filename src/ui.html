@@ -6,29 +6,43 @@
   :root { color-scheme: dark; }
   * { box-sizing: border-box; margin: 0; }
   body { font: 13px "Segoe UI", sans-serif; background: #1b1d23; color: #e4e6eb; user-select: none; overflow: hidden; }
-  #tabs { display: flex; align-items: flex-end; height: 38px; padding: 6px 8px 0; gap: 2px; }
-  .tab { display: flex; align-items: center; gap: 6px; width: 190px; height: 32px; padding: 0 8px 0 12px;
+  #titlebar { display: flex; align-items: flex-end; height: 38px; padding-left: 8px; }
+  #tabs { display: flex; align-items: flex-end; gap: 2px; min-width: 0; flex: 0 1 auto; height: 38px; padding-top: 6px; }
+  #drag { flex: 1; align-self: stretch; min-width: 40px; }
+  .tab { display: flex; align-items: center; gap: 6px; flex: 0 1 200px; min-width: 40px; height: 32px; padding: 0 8px 0 12px;
          border-radius: 8px 8px 0 0; background: #262930; cursor: default; }
   .tab.active { background: #33373f; }
   .tab.asleep .title { opacity: .45; font-style: italic; }
   .tab.nap .title { opacity: .7; }
-  #bar button#shield { width: auto; padding: 0 10px; font-size: 12px; color: #8fd19e; }
-  #bar button#shield.off { color: #8b919c; text-decoration: line-through; }
   .tab .title { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-  .tab .x { width: 18px; height: 18px; border-radius: 9px; text-align: center; line-height: 18px; color: #9aa0ab; }
+  .tab .x { flex: none; width: 18px; height: 18px; border-radius: 9px; text-align: center; line-height: 18px; color: #9aa0ab; }
   .tab .x:hover { background: #4a4f59; color: #fff; }
-  #newtab { width: 28px; height: 28px; margin: 0 0 2px 4px; border-radius: 14px; border: 0; background: transparent; color: #cfd3da; font-size: 18px; }
+  #newtab { flex: none; width: 28px; height: 28px; margin: 0 0 2px 4px; border-radius: 14px; border: 0; background: transparent; color: #cfd3da; font-size: 18px; }
   #newtab:hover { background: #33373f; }
+  #winctl { display: flex; align-self: stretch; }
+  #winctl button { width: 46px; border: 0; background: transparent; color: #e4e6eb; font: 10px "Segoe Fluent Icons", "Segoe MDL2 Assets", sans-serif; }
+  #winctl button:hover { background: #3a3f4a; }
+  #winctl button#wclose:hover { background: #e81123; }
   #bar { display: flex; align-items: center; gap: 6px; height: 38px; padding: 0 8px; background: #33373f; }
   #bar button { width: 30px; height: 28px; border: 0; border-radius: 6px; background: transparent; color: #cfd3da; font-size: 15px; }
   #bar button:hover { background: #454a54; }
   #url { flex: 1; height: 28px; border: 1px solid transparent; border-radius: 14px; padding: 0 14px; background: #1b1d23; color: #e4e6eb; outline: none; font: inherit; }
   #url:focus { border-color: #7aa2ff; }
-  #mem { min-width: 96px; text-align: right; color: #8fd19e; font-variant-numeric: tabular-nums; padding-right: 4px; }
+  #bar button#shield { width: auto; padding: 0 10px; font-size: 12px; color: #8fd19e; }
+  #bar button#shield.off { color: #8b919c; text-decoration: line-through; }
+  #mem { min-width: 70px; text-align: right; color: #8fd19e; font-variant-numeric: tabular-nums; padding-right: 4px; }
 </style>
 </head>
 <body>
-  <div id="tabs"></div>
+  <div id="titlebar">
+    <div id="tabs"></div>
+    <div id="drag"></div>
+    <div id="winctl">
+      <button id="wmin" title="Minimize">&#xE921;</button>
+      <button id="wmax" title="Maximize">&#xE922;</button>
+      <button id="wclose" title="Close">&#xE8BB;</button>
+    </div>
+  </div>
   <div id="bar">
     <button id="back" title="Back">&#8592;</button>
     <button id="fwd" title="Forward">&#8594;</button>
@@ -36,6 +50,7 @@
     <input id="url" spellcheck="false" placeholder="Search or enter address">
     <button id="shield" title="Ad and tracker blocker (click to toggle)">&#128737; 0</button>
     <span id="mem" title="Memory used by WRisp (all processes)"></span>
+    <button id="settings" title="Settings (Ctrl+,)">&#9881;</button>
   </div>
 <script>
   const post = (o) => window.ipc.postMessage(JSON.stringify(o));
@@ -51,6 +66,7 @@
       el.innerHTML = '<span class="title"></span><span class="x">&#10005;</span>';
       el.querySelector('.title').textContent = (t.asleep ? '\u{1F4A4} ' : '') + (t.title || t.url || 'New tab');
       el.onclick = () => post({ t: 'switch', id: t.id });
+      el.onauxclick = (e) => { if (e.button === 1) post({ t: 'close', id: t.id }); };
       el.querySelector('.x').onclick = (e) => { e.stopPropagation(); post({ t: 'close', id: t.id }); };
       tabsEl.appendChild(el);
     }
@@ -61,14 +77,27 @@
     const cur = s.tabs.find(t => t.id === s.active);
     if (cur && document.activeElement !== urlEl) urlEl.value = cur.url || '';
   };
+  window.setMem = (txt) => { document.getElementById('mem').textContent = txt; };
   window.setShield = (s) => {
     const el = document.getElementById('shield');
     el.className = s.on ? '' : 'off';
     el.textContent = '\u{1F6E1} ' + s.count;
     el.title = s.on ? 'Blocked ' + s.count + ' ad/tracker requests (click to turn off)' : 'Ad blocker is off (click to turn on)';
   };
-  document.getElementById('shield').onclick = () => post({ t: 'adblock' });
-  window.setMem = (txt) => { document.getElementById('mem').textContent = txt; };
+  window.setMax = (m) => {
+    const b = document.getElementById('wmax');
+    b.textContent = m ? '' : '';
+    b.title = m ? 'Restore' : 'Maximize';
+  };
+
+  // Drag the window by the empty part of the title bar; double-click to maximize.
+  const bar = document.getElementById('titlebar');
+  const isEmpty = (e) => e.target === bar || e.target === tabsEl || e.target.id === 'drag';
+  bar.addEventListener('mousedown', (e) => { if (e.button === 0 && isEmpty(e)) post({ t: 'drag' }); });
+  bar.addEventListener('dblclick', (e) => { if (isEmpty(e)) post({ t: 'togglemax' }); });
+  document.getElementById('wmin').onclick = () => post({ t: 'minimize' });
+  document.getElementById('wmax').onclick = () => post({ t: 'togglemax' });
+  document.getElementById('wclose').onclick = () => post({ t: 'closewindow' });
 
   urlEl.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') { post({ t: 'go', url: urlEl.value }); urlEl.blur(); }
@@ -77,12 +106,17 @@
   document.getElementById('back').onclick = () => post({ t: 'back' });
   document.getElementById('fwd').onclick = () => post({ t: 'fwd' });
   document.getElementById('reload').onclick = () => post({ t: 'reload' });
+  document.getElementById('shield').onclick = () => post({ t: 'adblock' });
+  document.getElementById('settings').onclick = () => post({ t: 'opensettings' });
   document.addEventListener('keydown', (e) => {
+    if (e.key === 'F12') { e.preventDefault(); post({ t: 'devtools' }); return; }
     if (!e.ctrlKey || e.altKey || e.metaKey) return;
     const k = e.key.toLowerCase();
-    if (k === 't' && !e.shiftKey) { e.preventDefault(); post({ t: 'new' }); }
+    if (e.shiftKey && (k === 'i' || k === 'j')) { e.preventDefault(); post({ t: 'devtools' }); }
+    else if (k === 't' && !e.shiftKey) { e.preventDefault(); post({ t: 'new' }); }
     else if (k === 'w' && !e.shiftKey) { e.preventDefault(); post({ t: 'closeactive' }); }
     else if (k === 'l' && !e.shiftKey) { e.preventDefault(); urlEl.focus(); }
+    else if (e.key === ',') { e.preventDefault(); post({ t: 'opensettings' }); }
     else if (e.key === 'Tab') { e.preventDefault(); post({ t: e.shiftKey ? 'prev' : 'next' }); }
   });
   post({ t: 'ready' });

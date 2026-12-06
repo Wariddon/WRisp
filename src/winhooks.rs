@@ -126,6 +126,28 @@ pub fn playing_audio(view: &WebView) -> bool {
     false
 }
 
+/// Sum of the *private* working set of the given processes, in bytes. This is
+/// what Task Manager calls "Memory" and excludes DLL pages shared with other
+/// processes, so it is far lower (and fairer) than the plain working set.
+pub fn private_bytes(pids: &[u32]) -> u64 {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX2};
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    let mut total = 0u64;
+    for &pid in pids {
+        unsafe {
+            let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { continue };
+            let mut c = PROCESS_MEMORY_COUNTERS_EX2::default();
+            let cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32;
+            if K32GetProcessMemoryInfo(handle, &mut c as *mut _ as *mut PROCESS_MEMORY_COUNTERS, cb).as_bool() {
+                total += c.PrivateWorkingSetSize as u64;
+            }
+            let _ = CloseHandle(handle);
+        }
+    }
+    total
+}
+
 pub fn wake(view: &WebView) {
     unsafe {
         if let Ok(w3) = view.webview().cast::<ICoreWebView2_3>() {

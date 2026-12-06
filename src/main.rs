@@ -1,29 +1,33 @@
 //! WRisp - a memory-frugal browser shell.
 //!
 //! Rust owns the window, tabs and memory policy. Rendering is delegated to the
-//! system WebView2 engine. The main RAM saver is tab suspension: a background tab
-//! that has been idle for a while has its webview destroyed (freeing its renderer
-//! memory) and is recreated from its last URL when you come back to it.
+//! system WebView2 engine. Memory is saved in two stages: a hidden tab is first
+//! "napped" (trimmed and paused, state kept) and much later destroyed.
+
+mod settings;
+#[cfg(windows)]
+mod winhooks;
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+use settings::Settings;
 use sysinfo::{Pid, ProcessesToUpdate, System};
-use tao::dpi::LogicalSize;
-use tao::event::{Event, WindowEvent};
+use tao::dpi::{LogicalSize, PhysicalPosition};
+use tao::event::{ElementState, Event, MouseButton, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
-use tao::window::{Window, WindowBuilder};
+use tao::window::{CursorIcon, ResizeDirection, Window, WindowBuilder};
 use wry::dpi::{LogicalPosition, LogicalSize as WLogicalSize};
 use wry::{NewWindowResponse, Rect, WebView, WebViewBuilder};
 
 const CHROME_HEIGHT: f64 = 76.0;
+/// Invisible resize border around the frameless window (logical px).
+const BORDER: f64 = 5.0;
 const UI_HTML: &str = include_str!("ui.html");
 const START_HTML: &str = include_str!("start.html");
-// Stage 1 (nap: trim + pause, state kept) starts after 30s hidden. Stage 2
-// (destroy the webview, state lost) only after 10 minutes: benchmarks showed the
-// nap already frees most of the memory, so destroying early gains little.
-const DEFAULT_SUSPEND_SECS: u64 = 600;
+const SETTINGS_HTML: &str = include_str!("settings.html");
+const SETTINGS_URL: &str = "wrisp://settings";
 
 // Same args for every webview (WebView2 requires a shared environment).
 #[cfg(windows)]
@@ -33,10 +37,30 @@ const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreen
     --autoplay-policy=document-user-activation-required \
     --js-flags=--max-old-space-size=768";
 
-#[cfg(windows)]
-mod winhooks;
+// Injected into every web page so shortcuts work while the page has focus.
+const HOTKEY_JS: &str = r#"
+(function () {
+  if (window.top !== window) return;
+  window.addEventListener('keydown', function (e) {
+    var k = e.key.toLowerCase(), m = null;
+    if (e.key === 'F12') m = 'devtools';
+    else if (e.ctrlKey && !e.altKey && !e.metaKey) {
+      if (e.shiftKey && (k === 'i' || k === 'j')) m = 'devtools';
+      else if (k === 't' && !e.shiftKey) m = 'new';
+      else if (k === 'w' && !e.shiftKey) m = 'closeactive';
+      else if (k === 'l' && !e.shiftKey) m = 'focusurl';
+      else if (e.key === ',') m = 'opensettings';
+      else if (e.key === 'Tab') m = e.shiftKey ? 'prev' : 'next';
+    }
+    if (m) { e.preventDefault(); window.ipc.postMessage(JSON.stringify({ t: m })); }
+  }, true);
+})();
+"#;
 
-/// Stage 1 sleep: keep the page alive but trim and pause it.
+fn is_settings(url: &str) -> bool {
+    url == SETTINGS_URL
+}
+
 fn light_sleep(_v: &WebView) {
     #[cfg(windows)]
     winhooks::light_sleep(_v);
@@ -58,32 +82,17 @@ fn wake(_v: &WebView) {
     winhooks::wake(_v);
 }
 
-// Injected into every page so shortcuts work while a web page has focus.
-const HOTKEY_JS: &str = r#"
-(function () {
-  if (window.top !== window) return;
-  window.addEventListener('keydown', function (e) {
-    if (!e.ctrlKey || e.altKey || e.metaKey) return;
-    var k = e.key.toLowerCase(), m = null;
-    if (k === 't' && !e.shiftKey) m = 'new';
-    else if (k === 'w' && !e.shiftKey) m = 'closeactive';
-    else if (k === 'l' && !e.shiftKey) m = 'focusurl';
-    else if (e.key === 'Tab') m = e.shiftKey ? 'prev' : 'next';
-    if (m) { e.preventDefault(); window.ipc.postMessage(JSON.stringify({ t: m })); }
-  }, true);
-})();
-"#;
-
 #[derive(Debug)]
 enum UserEvent {
     /// Raw message from the browser chrome (toolbar) webview.
     Ui(String),
-    /// Shortcut message from a web page: (sending tab id, message).
+    /// Message from a page: (sending tab id, message).
     Hot(u32, UiMsg),
     /// A page asked for a new window: (sending tab id, url).
     OpenTab(u32, String),
     Navigated(u32, String),
     Title(u32, String),
+    Quit,
 }
 
 #[derive(Debug, Deserialize)]
@@ -98,6 +107,14 @@ enum UiMsg {
     Prev,
     FocusUrl,
     Adblock,
+    Devtools,
+    OpenSettings,
+    SettingsGet,
+    SettingsSet { settings: Settings },
+    Drag,
+    Minimize,
+    ToggleMax,
+    CloseWindow,
     Go { url: String },
     Back,
     Fwd,
@@ -137,21 +154,31 @@ struct App {
     tabs: Vec<Tab>,
     active: u32,
     next_id: u32,
-    suspend_after: Duration,
-    sleep_after: Duration,
+    settings: Settings,
+    /// Environment overrides (benchmarking): seconds.
+    env_sleep: Option<u64>,
+    env_suspend: Option<u64>,
+    env_no_pressure: bool,
     /// System is low on free RAM: sleep tabs sooner.
     pressure: bool,
+    ram_mb: u64,
+    free_mb: u64,
+    total_mb: u64,
     sys: System,
     last_mem_poll: Instant,
     persist: bool,
     last_save: Instant,
     last_saved_json: String,
+    cursor: PhysicalPosition<f64>,
 }
 
-fn normalize_input(input: &str) -> String {
+fn normalize_input(input: &str, settings: &Settings) -> String {
     let s = input.trim();
     if s.is_empty() {
         return String::new();
+    }
+    if s == SETTINGS_URL {
+        return s.to_string();
     }
     if s.starts_with("http://") || s.starts_with("https://") || s.starts_with("file://") {
         return s.to_string();
@@ -166,25 +193,57 @@ fn normalize_input(input: &str) -> String {
             _ => format!("%{b:02X}"),
         })
         .collect();
-    format!("https://duckduckgo.com/?q={q}")
+    settings.search_url(&q)
 }
 
 impl App {
+    fn border(&self) -> f64 {
+        if self.window.is_maximized() { 0.0 } else { BORDER }
+    }
+
+    fn logical_size(&self) -> (f64, f64) {
+        let size = self.window.inner_size().to_logical::<f64>(self.window.scale_factor());
+        (size.width, size.height)
+    }
+
     fn content_bounds(&self) -> Rect {
-        let scale = self.window.scale_factor();
-        let size = self.window.inner_size().to_logical::<f64>(scale);
+        let (w, h) = self.logical_size();
+        let b = self.border();
         Rect {
-            position: LogicalPosition::new(0.0, CHROME_HEIGHT).into(),
-            size: WLogicalSize::new(size.width, (size.height - CHROME_HEIGHT).max(1.0)).into(),
+            position: LogicalPosition::new(b, b + CHROME_HEIGHT).into(),
+            size: WLogicalSize::new((w - 2.0 * b).max(1.0), (h - CHROME_HEIGHT - 2.0 * b).max(1.0)).into(),
         }
     }
 
     fn chrome_bounds(&self) -> Rect {
-        let scale = self.window.scale_factor();
-        let size = self.window.inner_size().to_logical::<f64>(scale);
+        let (w, _) = self.logical_size();
+        let b = self.border();
         Rect {
-            position: LogicalPosition::new(0.0, 0.0).into(),
-            size: WLogicalSize::new(size.width, CHROME_HEIGHT).into(),
+            position: LogicalPosition::new(b, b).into(),
+            size: WLogicalSize::new((w - 2.0 * b).max(1.0), CHROME_HEIGHT).into(),
+        }
+    }
+
+    /// Which resize edge (if any) is under the cursor. Only the invisible border
+    /// strip belongs to the window itself; the webviews cover the rest.
+    fn edge_at(&self, pos: PhysicalPosition<f64>) -> Option<ResizeDirection> {
+        if self.window.is_maximized() {
+            return None;
+        }
+        let size = self.window.inner_size();
+        let (w, h) = (size.width as f64, size.height as f64);
+        let b = (BORDER * self.window.scale_factor()).max(3.0);
+        let (l, r, t, bt) = (pos.x < b, pos.x > w - b, pos.y < b, pos.y > h - b);
+        match (l, r, t, bt) {
+            (true, _, true, _) => Some(ResizeDirection::NorthWest),
+            (_, true, true, _) => Some(ResizeDirection::NorthEast),
+            (true, _, _, true) => Some(ResizeDirection::SouthWest),
+            (_, true, _, true) => Some(ResizeDirection::SouthEast),
+            (true, ..) => Some(ResizeDirection::West),
+            (_, true, ..) => Some(ResizeDirection::East),
+            (_, _, true, _) => Some(ResizeDirection::North),
+            (_, _, _, true) => Some(ResizeDirection::South),
+            _ => None,
         }
     }
 
@@ -193,38 +252,60 @@ impl App {
         let title_proxy = self.proxy.clone();
         let ipc_proxy = self.proxy.clone();
         let win_proxy = self.proxy.clone();
+        let internal = is_settings(url);
         let mut b = WebViewBuilder::new()
             .with_bounds(self.content_bounds())
-            .with_initialization_script(HOTKEY_JS)
-            // Pages may only send a small set of shortcut messages; navigation and
-            // tab-switching by id are reserved for the browser chrome.
+            .with_devtools(self.settings.devtools)
+            // Pages may only send a small set of shortcut messages. Settings
+            // messages are accepted only from the internal settings page.
             .with_ipc_handler(move |req| {
                 if let Ok(m) = serde_json::from_str::<UiMsg>(req.body()) {
-                    if matches!(m, UiMsg::New | UiMsg::CloseActive | UiMsg::Next | UiMsg::Prev | UiMsg::FocusUrl) {
+                    let ok = match m {
+                        UiMsg::New | UiMsg::CloseActive | UiMsg::Next | UiMsg::Prev | UiMsg::FocusUrl
+                        | UiMsg::Devtools | UiMsg::OpenSettings => true,
+                        UiMsg::SettingsGet | UiMsg::SettingsSet { .. } => internal,
+                        _ => false,
+                    };
+                    if ok {
                         let _ = ipc_proxy.send_event(UserEvent::Hot(id, m));
                     }
                 }
             })
-            .with_new_window_req_handler(move |u, _features| {
-                let _ = win_proxy.send_event(UserEvent::OpenTab(id, u));
-                NewWindowResponse::Deny
-            })
-            .with_navigation_handler(move |u| {
-                let _ = nav_proxy.send_event(UserEvent::Navigated(id, u));
-                true
-            })
             .with_document_title_changed_handler(move |t| {
                 let _ = title_proxy.send_event(UserEvent::Title(id, t));
             });
+        if internal {
+            // The settings page never navigates anywhere.
+            b = b.with_navigation_handler(|u| u.starts_with("data:") || u.starts_with("about:"));
+        } else {
+            b = b
+                .with_initialization_script(HOTKEY_JS)
+                .with_new_window_req_handler(move |u, _features| {
+                    let _ = win_proxy.send_event(UserEvent::OpenTab(id, u));
+                    NewWindowResponse::Deny
+                })
+                .with_navigation_handler(move |u| {
+                    let _ = nav_proxy.send_event(UserEvent::Navigated(id, u));
+                    true
+                });
+        }
         #[cfg(windows)]
         {
             use wry::WebViewBuilderExtWindows;
             b = b.with_additional_browser_args(BROWSER_ARGS);
         }
-        b = if url.is_empty() { b.with_html(START_HTML) } else { b.with_url(url) };
+        b = if internal {
+            b.with_html(SETTINGS_HTML)
+        } else if url.is_empty() {
+            b.with_html(START_HTML)
+        } else {
+            b.with_url(url)
+        };
         let view = b.build_as_child(&self.window).ok()?;
         #[cfg(windows)]
-        winhooks::install_adblock(&view);
+        if !internal {
+            winhooks::install_adblock(&view);
+        }
         Some(view)
     }
 
@@ -233,6 +314,13 @@ impl App {
         self.next_id += 1;
         self.tabs.push(Tab { id, url: url.to_string(), title: String::new(), view: None, last_active: Instant::now(), nap: false });
         self.activate(id);
+    }
+
+    fn open_settings(&mut self) {
+        match self.tabs.iter().find(|t| is_settings(&t.url)).map(|t| t.id) {
+            Some(id) => self.activate(id),
+            None => self.new_tab(SETTINGS_URL),
+        }
     }
 
     fn focus_url(&self) {
@@ -300,12 +388,18 @@ impl App {
         self.tabs.iter().find(|t| t.id == self.active).and_then(|t| t.view.as_ref())
     }
 
+    fn active_is_settings(&self) -> bool {
+        self.tabs.iter().find(|t| t.id == self.active).is_some_and(|t| is_settings(&t.url))
+    }
+
     fn suspend_idle_tabs(&mut self) {
+        let sleep = Duration::from_secs(self.env_sleep.unwrap_or(self.settings.sleep_secs));
+        let suspend = Duration::from_secs(self.env_suspend.unwrap_or(self.settings.destroy_mins * 60));
         // Under memory pressure everything happens 4x sooner.
         let (destroy_after, nap_after) = if self.pressure {
-            ((self.suspend_after / 4).max(Duration::from_secs(20)), (self.sleep_after / 4).max(Duration::from_secs(5)))
+            ((suspend / 4).max(Duration::from_secs(20)), (sleep / 4).max(Duration::from_secs(5)))
         } else {
-            (self.suspend_after, self.sleep_after)
+            (suspend, sleep)
         };
         let active = self.active;
         let mut changed = false;
@@ -347,6 +441,64 @@ impl App {
         let _ = self.chrome.evaluate_script(&format!("window.setState({state})"));
     }
 
+    // ---- settings page ----
+
+    fn blocked_count(&self) -> u64 {
+        #[cfg(windows)]
+        {
+            winhooks::BLOCKED.load(std::sync::atomic::Ordering::Relaxed)
+        }
+        #[cfg(not(windows))]
+        {
+            0
+        }
+    }
+
+    fn push_settings_page(&self) {
+        if !self.active_is_settings() {
+            return;
+        }
+        let Some(v) = self.active_view() else { return };
+        let _ = v.evaluate_script(&format!("window.setSettings({})", serde_json::to_string(&self.settings).unwrap_or_default()));
+        let tabs: Vec<_> = self
+            .tabs
+            .iter()
+            .map(|t| {
+                let state = if t.id == self.active {
+                    "awake"
+                } else if t.view.is_none() {
+                    "asleep"
+                } else if t.nap {
+                    "napping"
+                } else {
+                    "awake"
+                };
+                serde_json::json!({ "title": t.title, "url": t.url, "state": state })
+            })
+            .collect();
+        let diag = serde_json::json!({
+            "ram_mb": self.ram_mb,
+            "free_mb": self.free_mb,
+            "total_mb": self.total_mb,
+            "pressure": self.pressure,
+            "blocked": self.blocked_count(),
+            "webview2": wry::webview_version().unwrap_or_else(|_| "unknown".into()),
+            "settings_path": settings::path().map(|p| p.display().to_string()),
+            "tabs": tabs,
+        });
+        let _ = v.evaluate_script(&format!("window.setDiag({diag})"));
+    }
+
+    fn apply_settings(&mut self, mut s: Settings) {
+        s.sanitize();
+        self.settings = s;
+        #[cfg(windows)]
+        winhooks::ADBLOCK.store(self.settings.adblock, std::sync::atomic::Ordering::Relaxed);
+        settings::save(&self.settings);
+        self.last_mem_poll = Instant::now() - Duration::from_secs(60);
+        self.push_settings_page();
+    }
+
     // ---- session persistence ----
 
     fn snapshot(&self) -> Session {
@@ -358,7 +510,7 @@ impl App {
     }
 
     fn save_session(&mut self, force: bool) {
-        if !self.persist || (!force && self.last_save.elapsed() < Duration::from_secs(3)) {
+        if !self.persist || !self.settings.restore_session || (!force && self.last_save.elapsed() < Duration::from_secs(3)) {
             return;
         }
         self.last_save = Instant::now();
@@ -403,9 +555,12 @@ impl App {
         self.last_mem_poll = Instant::now();
         self.sys.refresh_memory();
         let (total, avail) = (self.sys.total_memory(), self.sys.available_memory());
-        self.pressure = total > 0
-            && (avail * 100 / total < 15 || avail < 1_500_000_000)
-            && std::env::var_os("WRISP_NO_PRESSURE").is_none();
+        self.total_mb = total / 1024 / 1024;
+        self.free_mb = avail / 1024 / 1024;
+        self.pressure = self.settings.pressure_aware
+            && !self.env_no_pressure
+            && total > 0
+            && (avail * 100 / total < 15 || avail < 1_500_000_000);
         #[cfg(windows)]
         {
             use std::sync::atomic::Ordering;
@@ -432,22 +587,34 @@ impl App {
                 break;
             }
         }
+        #[cfg(windows)]
+        let bytes: u64 = {
+            let pids: Vec<u32> = family.iter().map(|p| p.as_u32()).collect();
+            winhooks::private_bytes(&pids)
+        };
+        #[cfg(not(windows))]
         let bytes: u64 = family.iter().filter_map(|p| self.sys.process(*p)).map(|p| p.memory()).sum();
+        self.ram_mb = bytes / 1024 / 1024;
         // Optional machine-readable stats for benchmarking: WRISP_STATS_FILE=path
         if let Some(path) = std::env::var_os("WRISP_STATS_FILE") {
-            #[cfg(windows)]
-            let blocked = winhooks::BLOCKED.load(std::sync::atomic::Ordering::Relaxed);
-            #[cfg(not(windows))]
-            let blocked = 0u64;
             let live = self.tabs.iter().filter(|t| t.view.is_some()).count();
             let naps = self.tabs.iter().filter(|t| t.nap).count();
             let _ = std::fs::write(
                 path,
-                format!("tabs={} live={} napping={} blocked={} pressure={}\n", self.tabs.len(), live, naps, blocked, self.pressure),
+                format!(
+                    "ram_mb={} tabs={} live={} napping={} blocked={} pressure={}\n",
+                    self.ram_mb,
+                    self.tabs.len(),
+                    live,
+                    naps,
+                    self.blocked_count(),
+                    self.pressure
+                ),
             );
         }
-        let txt = format!("{} MB", bytes / 1024 / 1024);
+        let txt = format!("{} MB", self.ram_mb);
         let _ = self.chrome.evaluate_script(&format!("window.setMem({})", serde_json::json!(txt)));
+        self.push_settings_page();
     }
 
     fn handle_ui(&mut self, raw: &str) {
@@ -458,7 +625,10 @@ impl App {
 
     fn handle_msg(&mut self, msg: UiMsg) {
         match msg {
-            UiMsg::Ready => self.push_state(),
+            UiMsg::Ready => {
+                self.push_state();
+                self.push_max_state();
+            }
             UiMsg::New => {
                 self.new_tab("");
                 self.focus_url();
@@ -469,34 +639,57 @@ impl App {
             UiMsg::Next => self.cycle_tab(1),
             UiMsg::Prev => self.cycle_tab(-1),
             UiMsg::FocusUrl => self.focus_url(),
-            UiMsg::Adblock => {
-                #[cfg(windows)]
-                {
-                    use std::sync::atomic::Ordering;
-                    let on = winhooks::ADBLOCK.load(Ordering::Relaxed);
-                    winhooks::ADBLOCK.store(!on, Ordering::Relaxed);
-                    // Reload so the page is fetched with the new setting.
+            UiMsg::OpenSettings => self.open_settings(),
+            UiMsg::SettingsGet => self.push_settings_page(),
+            UiMsg::SettingsSet { settings } => self.apply_settings(settings),
+            UiMsg::Devtools => {
+                if self.settings.devtools {
                     if let Some(v) = self.active_view() {
-                        let _ = v.evaluate_script("location.reload()");
+                        v.open_devtools();
                     }
-                    self.last_mem_poll = Instant::now() - Duration::from_secs(60);
                 }
             }
+            UiMsg::Adblock => {
+                let mut s = self.settings.clone();
+                s.adblock = !s.adblock;
+                self.apply_settings(s);
+                // Reload so the page is fetched with the new setting.
+                if let Some(v) = self.active_view() {
+                    let _ = v.evaluate_script("location.reload()");
+                }
+            }
+            UiMsg::Drag => {
+                let _ = self.window.drag_window();
+            }
+            UiMsg::Minimize => self.window.set_minimized(true),
+            UiMsg::ToggleMax => self.window.set_maximized(!self.window.is_maximized()),
+            UiMsg::CloseWindow => {
+                let _ = self.proxy.send_event(UserEvent::Quit);
+            }
             UiMsg::Go { url } => {
-                let url = normalize_input(&url);
+                let url = normalize_input(&url, &self.settings);
                 if url.is_empty() {
                     return;
                 }
                 let active = self.active;
                 if let Some(idx) = self.tabs.iter().position(|t| t.id == active) {
+                    // Leaving the settings page, or going to it, needs a fresh view:
+                    // the settings view has a privileged message handler.
+                    let rebuild = is_settings(&self.tabs[idx].url) || is_settings(&url);
                     self.tabs[idx].url = url.clone();
-                    match &self.tabs[idx].view {
-                        Some(v) => {
-                            let _ = v.load_url(&url);
-                        }
-                        None => {
-                            let view = self.build_view(active, &url);
-                            self.tabs[idx].view = view;
+                    if rebuild {
+                        self.tabs[idx].view = None;
+                        let view = self.build_view(active, &url);
+                        self.tabs[idx].view = view;
+                    } else {
+                        match &self.tabs[idx].view {
+                            Some(v) => {
+                                let _ = v.load_url(&url);
+                            }
+                            None => {
+                                let view = self.build_view(active, &url);
+                                self.tabs[idx].view = view;
+                            }
                         }
                     }
                     self.push_state();
@@ -520,11 +713,16 @@ impl App {
         }
     }
 
+    fn push_max_state(&self) {
+        let _ = self.chrome.evaluate_script(&format!("window.setMax({})", self.window.is_maximized()));
+    }
+
     fn resize(&self) {
         let _ = self.chrome.set_bounds(self.chrome_bounds());
         if let Some(v) = self.active_view() {
             let _ = v.set_bounds(self.content_bounds());
         }
+        self.push_max_state();
     }
 }
 
@@ -537,34 +735,41 @@ fn load_icon() -> Option<tao::window::Icon> {
     tao::window::Icon::from_rgba(buf, info.width, info.height).ok()
 }
 
+fn env_u64(name: &str) -> Option<u64> {
+    std::env::var(name).ok().and_then(|v| v.parse().ok())
+}
+
 fn main() {
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
-    let window = WindowBuilder::new()
+    #[allow(unused_mut)]
+    let mut wb = WindowBuilder::new()
         .with_title("WRisp")
         .with_window_icon(load_icon())
-        .with_inner_size(LogicalSize::new(1200.0, 800.0))
-        .build(&event_loop)
-        .expect("create window");
+        .with_decorations(false)
+        .with_background_color((27, 29, 35, 255))
+        .with_inner_size(LogicalSize::new(1200.0, 800.0));
+    #[cfg(windows)]
+    {
+        use tao::platform::windows::WindowBuilderExtWindows;
+        wb = wb.with_undecorated_shadow(true);
+    }
+    let window = wb.build(&event_loop).expect("create window");
 
-    let suspend_secs = std::env::var("WRISP_SUSPEND_SECS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(DEFAULT_SUSPEND_SECS);
-
-    let sleep_secs: u64 = std::env::var("WRISP_SLEEP_SECS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(30);
+    let mut settings = settings::load();
     #[cfg(windows)]
     if std::env::var("WRISP_ADBLOCK").as_deref() == Ok("0") {
-        winhooks::ADBLOCK.store(false, std::sync::atomic::Ordering::Relaxed);
+        settings.adblock = false;
     }
+    #[cfg(windows)]
+    winhooks::ADBLOCK.store(settings.adblock, std::sync::atomic::Ordering::Relaxed);
 
     let ipc_proxy = proxy.clone();
     #[allow(unused_mut)]
     let mut chrome_builder = WebViewBuilder::new()
         .with_html(UI_HTML)
+        .with_devtools(false)
+        .with_background_color((27, 29, 35, 255))
         .with_ipc_handler(move |req| {
             let _ = ipc_proxy.send_event(UserEvent::Ui(req.body().to_string()));
         });
@@ -577,8 +782,8 @@ fn main() {
     let size = window.inner_size().to_logical::<f64>(scale);
     let chrome = chrome_builder
         .with_bounds(Rect {
-            position: LogicalPosition::new(0.0, 0.0).into(),
-            size: WLogicalSize::new(size.width, CHROME_HEIGHT).into(),
+            position: LogicalPosition::new(BORDER, BORDER).into(),
+            size: WLogicalSize::new(size.width - 2.0 * BORDER, CHROME_HEIGHT).into(),
         })
         .build_as_child(&window)
         .expect("create chrome webview");
@@ -595,20 +800,26 @@ fn main() {
         tabs: Vec::new(),
         active: 0,
         next_id: 1,
-        suspend_after: Duration::from_secs(suspend_secs),
-        sleep_after: Duration::from_secs(sleep_secs),
+        settings,
+        env_sleep: env_u64("WRISP_SLEEP_SECS"),
+        env_suspend: env_u64("WRISP_SUSPEND_SECS"),
+        env_no_pressure: std::env::var_os("WRISP_NO_PRESSURE").is_some(),
         pressure: false,
+        ram_mb: 0,
+        free_mb: 0,
+        total_mb: 0,
         sys: System::new().expect("init system info"),
         last_mem_poll: Instant::now() - Duration::from_secs(60),
         persist: !benchmark,
         last_save: Instant::now(),
         last_saved_json: String::new(),
+        cursor: PhysicalPosition::new(-1.0, -1.0),
     };
     if benchmark {
         for u in open_list.split(';').map(str::trim).filter(|u| !u.is_empty()) {
             app.new_tab(u);
         }
-    } else if !app.restore_session() {
+    } else if !(app.settings.restore_session && app.restore_session()) {
         app.new_tab("");
     }
 
@@ -619,9 +830,32 @@ fn main() {
                 app.save_session(true);
                 *control_flow = ControlFlow::Exit;
             }
+            Event::UserEvent(UserEvent::Quit) => {
+                app.save_session(true);
+                *control_flow = ControlFlow::Exit;
+            }
             Event::WindowEvent { event: WindowEvent::Resized(_), .. } => app.resize(),
+            Event::WindowEvent { event: WindowEvent::CursorMoved { position, .. }, .. } => {
+                app.cursor = position;
+                let icon = match app.edge_at(position) {
+                    Some(ResizeDirection::West) | Some(ResizeDirection::East) => CursorIcon::EwResize,
+                    Some(ResizeDirection::North) | Some(ResizeDirection::South) => CursorIcon::NsResize,
+                    Some(ResizeDirection::NorthWest) | Some(ResizeDirection::SouthEast) => CursorIcon::NwseResize,
+                    Some(ResizeDirection::NorthEast) | Some(ResizeDirection::SouthWest) => CursorIcon::NeswResize,
+                    None => CursorIcon::Default,
+                };
+                app.window.set_cursor_icon(icon);
+            }
+            Event::WindowEvent {
+                event: WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. },
+                ..
+            } => {
+                if let Some(dir) = app.edge_at(app.cursor) {
+                    let _ = app.window.drag_resize_window(dir);
+                }
+            }
             Event::UserEvent(UserEvent::Ui(raw)) => app.handle_ui(&raw),
-            // Only the foreground tab may drive shortcuts or open new tabs.
+            // Only the foreground tab may drive shortcuts, settings or new tabs.
             Event::UserEvent(UserEvent::Hot(id, msg)) => {
                 if id == app.active {
                     app.handle_msg(msg);

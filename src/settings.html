@@ -1,0 +1,104 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Settings</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #16181d; color: #e4e6eb; font: 14px "Segoe UI", sans-serif; }
+  main { max-width: 760px; margin: 0 auto; padding: 28px 24px 60px; }
+  h1 { font-size: 24px; margin: 0 0 4px; } h1 b { color: #7aa2ff; }
+  .sub { color: #8b919c; margin-bottom: 22px; }
+  section { background: #1f222a; border-radius: 10px; padding: 6px 18px; margin-bottom: 16px; }
+  section h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: #8b919c; margin: 12px 0 4px; }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 0; border-top: 1px solid #2a2e37; }
+  .row:first-of-type { border-top: 0; }
+  .row .t { flex: 1; } .row .t small { display: block; color: #8b919c; margin-top: 2px; }
+  input[type=number], select { background: #12141a; color: #e4e6eb; border: 1px solid #3a3f4a; border-radius: 6px; padding: 6px 8px; font: inherit; width: 110px; }
+  input[type=checkbox] { width: 38px; height: 20px; appearance: none; background: #3a3f4a; border-radius: 10px; position: relative; cursor: pointer; }
+  input[type=checkbox]::after { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 8px; background: #cfd3da; transition: left .12s; }
+  input[type=checkbox]:checked { background: #4b6bff; } input[type=checkbox]:checked::after { left: 20px; background: #fff; }
+  table { width: 100%; border-collapse: collapse; margin: 6px 0 12px; }
+  td { padding: 6px 0; border-top: 1px solid #2a2e37; vertical-align: top; } td:first-child { color: #8b919c; width: 38%; }
+  .pill { display: inline-block; padding: 1px 8px; border-radius: 9px; font-size: 12px; background: #2a2e37; }
+  .pill.awake { background: #1f4d33; color: #8fd19e; } .pill.napping { background: #4d4420; color: #e6cf7a; } .pill.asleep { background: #2a2e37; color: #8b919c; }
+  .tabs td:first-child { width: auto; color: inherit; max-width: 360px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; }
+</style>
+</head>
+<body>
+<main>
+  <h1><b>WR</b>isp settings</h1>
+  <div class="sub">Changes apply immediately and are saved automatically.</div>
+
+  <section>
+    <h2>Memory</h2>
+    <div class="row"><div class="t">Nap hidden tabs after (seconds)<small>Trim and pause a background tab. The page and its state are kept.</small></div><input type="number" id="sleep_secs" min="5" max="3600"></div>
+    <div class="row"><div class="t">Destroy napped tabs after (minutes)<small>Frees the rest of the memory but the page reloads from its URL when you return.</small></div><input type="number" id="destroy_mins" min="1" max="240"></div>
+    <div class="row"><div class="t">React to low free RAM<small>When the machine is short on RAM, both stages happen 4x sooner.</small></div><input type="checkbox" id="pressure_aware"></div>
+  </section>
+
+  <section>
+    <h2>Privacy</h2>
+    <div class="row"><div class="t">Block ads and trackers<small>Blocks requests to well-known ad and tracking hosts.</small></div><input type="checkbox" id="adblock"></div>
+  </section>
+
+  <section>
+    <h2>Search and startup</h2>
+    <div class="row"><div class="t">Search engine<small>Used when you type something that is not an address.</small></div>
+      <select id="search_engine"><option value="duckduckgo">DuckDuckGo</option><option value="google">Google</option><option value="bing">Bing</option><option value="brave">Brave Search</option></select></div>
+    <div class="row"><div class="t">Restore tabs on startup<small>Only the active tab is loaded; the rest start asleep.</small></div><input type="checkbox" id="restore_session"></div>
+  </section>
+
+  <section>
+    <h2>Developer</h2>
+    <div class="row"><div class="t">Enable DevTools<small>F12 or Ctrl+Shift+I opens DevTools for the current tab. It uses extra memory only while it is open.</small></div><input type="checkbox" id="devtools"></div>
+  </section>
+
+  <section>
+    <h2>Diagnostics</h2>
+    <table id="diag"></table>
+    <h2>Tabs</h2>
+    <table id="tabs" class="tabs"></table>
+  </section>
+</main>
+<script>
+  const post = (o) => window.ipc.postMessage(JSON.stringify(o));
+  let S = null;
+  const ids = ['sleep_secs', 'destroy_mins', 'pressure_aware', 'adblock', 'search_engine', 'devtools', 'restore_session'];
+  const el = (id) => document.getElementById(id);
+
+  window.setSettings = (s) => {
+    S = s;
+    for (const id of ids) {
+      const e = el(id);
+      if (e.type === 'checkbox') e.checked = !!s[id]; else if (document.activeElement !== e) e.value = s[id];
+    }
+  };
+  for (const id of ids) {
+    el(id).addEventListener('change', () => {
+      if (!S) return;
+      const e = el(id);
+      S[id] = e.type === 'checkbox' ? e.checked : (e.type === 'number' ? Math.max(0, parseInt(e.value, 10) || 0) : e.value);
+      post({ t: 'settingsset', settings: S });
+    });
+  }
+  const esc = (s) => String(s).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+  window.setDiag = (d) => {
+    const rows = [
+      ['WRisp memory (all processes)', d.ram_mb + ' MB'],
+      ['Free RAM on this PC', d.free_mb + ' MB of ' + d.total_mb + ' MB'],
+      ['Low-memory mode', d.pressure ? 'ON - tabs sleep sooner' : 'off'],
+      ['Tabs', d.tabs.length + ' total'],
+      ['Ads / trackers blocked', d.blocked],
+      ['WebView2 engine', d.webview2],
+      ['Settings file', d.settings_path || '-'],
+    ];
+    el('diag').innerHTML = rows.map((r) => '<tr><td>' + esc(r[0]) + '</td><td>' + esc(r[1]) + '</td></tr>').join('');
+    el('tabs').innerHTML = d.tabs.map((t) =>
+      '<tr><td title="' + esc(t.url) + '">' + esc(t.title || t.url || 'New tab') + '</td><td><span class="pill ' + t.state + '">' + t.state + '</span></td></tr>').join('');
+  };
+  post({ t: 'settingsget' });
+</script>
+</body>
+</html>
