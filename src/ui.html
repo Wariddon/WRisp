@@ -1,0 +1,76 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; margin: 0; }
+  body { font: 13px "Segoe UI", sans-serif; background: #1b1d23; color: #e4e6eb; user-select: none; overflow: hidden; }
+  #tabs { display: flex; align-items: flex-end; height: 38px; padding: 6px 8px 0; gap: 2px; }
+  .tab { display: flex; align-items: center; gap: 6px; width: 190px; height: 32px; padding: 0 8px 0 12px;
+         border-radius: 8px 8px 0 0; background: #262930; cursor: default; }
+  .tab.active { background: #33373f; }
+  .tab.asleep .title { opacity: .45; font-style: italic; }
+  .tab .title { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .tab .x { width: 18px; height: 18px; border-radius: 9px; text-align: center; line-height: 18px; color: #9aa0ab; }
+  .tab .x:hover { background: #4a4f59; color: #fff; }
+  #newtab { width: 28px; height: 28px; margin: 0 0 2px 4px; border-radius: 14px; border: 0; background: transparent; color: #cfd3da; font-size: 18px; }
+  #newtab:hover { background: #33373f; }
+  #bar { display: flex; align-items: center; gap: 6px; height: 38px; padding: 0 8px; background: #33373f; }
+  #bar button { width: 30px; height: 28px; border: 0; border-radius: 6px; background: transparent; color: #cfd3da; font-size: 15px; }
+  #bar button:hover { background: #454a54; }
+  #url { flex: 1; height: 28px; border: 1px solid transparent; border-radius: 14px; padding: 0 14px; background: #1b1d23; color: #e4e6eb; outline: none; font: inherit; }
+  #url:focus { border-color: #7aa2ff; }
+  #mem { min-width: 96px; text-align: right; color: #8fd19e; font-variant-numeric: tabular-nums; padding-right: 4px; }
+</style>
+</head>
+<body>
+  <div id="tabs"></div>
+  <div id="bar">
+    <button id="back" title="Back">&#8592;</button>
+    <button id="fwd" title="Forward">&#8594;</button>
+    <button id="reload" title="Reload">&#10227;</button>
+    <input id="url" spellcheck="false" placeholder="Search or enter address">
+    <span id="mem" title="Memory used by WRisp (all processes)"></span>
+  </div>
+<script>
+  const post = (o) => window.ipc.postMessage(JSON.stringify(o));
+  const tabsEl = document.getElementById('tabs');
+  const urlEl = document.getElementById('url');
+
+  window.setState = (s) => {
+    tabsEl.innerHTML = '';
+    for (const t of s.tabs) {
+      const el = document.createElement('div');
+      el.className = 'tab' + (t.id === s.active ? ' active' : '') + (t.asleep ? ' asleep' : '');
+      el.title = t.asleep ? 'Suspended - memory freed, reloads on click' : t.title;
+      el.innerHTML = '<span class="title"></span><span class="x">&#10005;</span>';
+      el.querySelector('.title').textContent = (t.asleep ? '\u{1F4A4} ' : '') + (t.title || t.url || 'New tab');
+      el.onclick = () => post({ t: 'switch', id: t.id });
+      el.querySelector('.x').onclick = (e) => { e.stopPropagation(); post({ t: 'close', id: t.id }); };
+      tabsEl.appendChild(el);
+    }
+    const plus = document.createElement('button');
+    plus.id = 'newtab'; plus.textContent = '+';
+    plus.onclick = () => post({ t: 'new' });
+    tabsEl.appendChild(plus);
+    const cur = s.tabs.find(t => t.id === s.active);
+    if (cur && document.activeElement !== urlEl) urlEl.value = cur.url || '';
+  };
+  window.setMem = (txt) => { document.getElementById('mem').textContent = txt; };
+
+  urlEl.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { post({ t: 'go', url: urlEl.value }); urlEl.blur(); }
+  });
+  urlEl.addEventListener('focus', () => urlEl.select());
+  document.getElementById('back').onclick = () => post({ t: 'back' });
+  document.getElementById('fwd').onclick = () => post({ t: 'fwd' });
+  document.getElementById('reload').onclick = () => post({ t: 'reload' });
+  document.addEventListener('keydown', (e) => {
+    if (e.ctrlKey && e.key === 't') { e.preventDefault(); post({ t: 'new' }); }
+    if (e.ctrlKey && e.key === 'l') { e.preventDefault(); urlEl.focus(); }
+  });
+  post({ t: 'ready' });
+</script>
+</body>
+</html>
