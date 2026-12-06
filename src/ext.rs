@@ -265,3 +265,18 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 }
+
+#[cfg(test)]
+mod live {
+    /// Manual: imports every extension from the real Chrome profile into WRISP_DATA_DIR.
+    #[test]
+    #[ignore]
+    fn import_all_from_real_chrome() {
+        let found = super::scan_chrome();
+        for f in &found {
+            println!("FOUND {} v{} [{}]", f.name, f.version, f.id);
+        }
+        let n = super::import(&found.iter().map(|f| f.id.clone()).collect::<Vec<_>>());
+        println!("IMPORTED {n}");
+    }
+}

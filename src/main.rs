@@ -391,10 +391,9 @@ impl App {
         {
             use wry::WebViewBuilderExtWindows;
             b = b.with_additional_browser_args(browser_args());
-            if *EXT_ON.get().unwrap_or(&false) {
-                // Same data folder as the toolbar view, so the flag must match.
-                b = b.with_browser_extensions_enabled(true);
-            }
+            // Same data folder as the toolbar view, so the flag must match (always on:
+            // it is also what lets WRisp remove stale extensions from the profile).
+            b = b.with_browser_extensions_enabled(true);
         }
         b = if let Some(p) = page {
             b.with_html(page_html(p))
@@ -1039,10 +1038,11 @@ fn main() {
         chrome_builder = chrome_builder.with_additional_browser_args(browser_args());
         let ext_on = ext::has_active();
         let _ = EXT_ON.set(ext_on);
+        chrome_builder = chrome_builder.with_browser_extensions_enabled(true);
         if ext_on {
             if let Some(dir) = ext::active_dir() {
                 // Loaded once, by the first (toolbar) view; every tab shares the profile.
-                chrome_builder = chrome_builder.with_browser_extensions_enabled(true).with_extensions_path(dir);
+                chrome_builder = chrome_builder.with_extensions_path(dir);
             }
         }
     }
@@ -1055,6 +1055,8 @@ fn main() {
         })
         .build_as_child(&window)
         .expect("create chrome webview");
+    #[cfg(windows)]
+    winhooks::reconcile_extensions(&chrome, ext::installed().into_iter().filter(|e| e.enabled).map(|e| e.id).collect());
 
     // WRISP_OPEN="url1;url2" opens those tabs at startup and skips session
     // save/restore (used for benchmarking).

@@ -76,3 +76,5 @@ Settings > Extensions > **Sync from Chrome** lists the extensions in your Chrome
 - Uses WebView2's extension support: Manifest V3 extensions generally work, but not every Chrome API is available, so some extensions may not work.
 - Not available yet: toolbar icons / popups for extensions, installing from the Chrome Web Store.
 - With no extension enabled nothing extra is loaded. One tiny test extension measured within noise (3 runs each: 188/185/192 MB vs 190/191/186 MB); real extensions with background pages will cost more.
+- Measured with all 18 extensions from a real Chrome profile enabled: about 900-1,250 MB (about 30 extension processes) versus about 170 MB with none. Extensions are the biggest RAM cost in any Chromium browser, so enable only the few you need.
+- On every start WRisp removes extensions from the WebView2 profile that are not enabled in `extensions\`, so a removed or disabled extension really stops loading.

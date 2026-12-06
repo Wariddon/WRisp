@@ -165,3 +165,58 @@ pub fn wake(view: &WebView) {
     }
     let _ = view.set_memory_usage_level(MemoryUsageLevel::Normal);
 }
+
+/// WebView2 remembers added extensions inside the profile, so an extension that
+/// was removed from WRisp (or that was only ever used for a test) would keep
+/// loading. Make the profile match the folder: remove every installed
+/// extension whose id is not in `keep`.
+fn ext_log(msg: String) {
+    if let Some(f) = std::env::var_os("WRISP_EXT_LOG") {
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(f) {
+            let _ = writeln!(f, "{msg}");
+        }
+    }
+}
+
+pub fn reconcile_extensions(view: &WebView, keep: Vec<String>) {
+    use webview2_com::{BrowserExtensionRemoveCompletedHandler, ProfileGetBrowserExtensionsCompletedHandler};
+    unsafe {
+        let Ok(w13) = view.webview().cast::<ICoreWebView2_13>() else { ext_log("no _13".into()); return };
+        let Ok(profile) = w13.Profile() else { ext_log("no profile".into()); return };
+        let Ok(profile7) = profile.cast::<ICoreWebView2Profile7>() else { ext_log("no profile7".into()); return };
+        let handler = ProfileGetBrowserExtensionsCompletedHandler::create(Box::new(move |hr, list| {
+            ext_log(format!("list hr={hr:?} some={}", list.is_some()));
+            let Some(list) = list else { return Ok(()) };
+            let mut count = 0u32;
+            list.Count(&mut count)?;
+            for i in 0..count {
+                let ext = list.GetValueAtIndex(i)?;
+                let mut id = PWSTR::null();
+                ext.Id(&mut id)?;
+                let id = take_pwstr(id);
+                if let Some(f) = std::env::var_os("WRISP_EXT_LOG") {
+                    use std::io::Write;
+                    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(f) {
+                        let _ = writeln!(f, "profile ext {id} keep={}", keep.iter().any(|k| *k == id));
+                    }
+                }
+                if !keep.iter().any(|k| *k == id) {
+                    let done = BrowserExtensionRemoveCompletedHandler::create(Box::new(|hr| {
+                        if let Some(f) = std::env::var_os("WRISP_EXT_LOG") {
+                            use std::io::Write;
+                            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(f) {
+                                let _ = writeln!(f, "remove -> {:?}", hr);
+                            }
+                        }
+                        Ok(())
+                    }));
+                    let _ = ext.Remove(&done);
+                }
+            }
+            Ok(())
+        }));
+        let r = profile7.GetBrowserExtensions(&handler);
+        ext_log(format!("get -> {r:?}"));
+    }
+}
