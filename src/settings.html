@@ -24,6 +24,12 @@
   .pill { display: inline-block; padding: 1px 8px; border-radius: 9px; font-size: 12px; background: #2a2e37; }
   .pill.awake { background: #1f4d33; color: #8fd19e; } .pill.napping { background: #4d4420; color: #e6cf7a; } .pill.asleep { background: #2a2e37; color: #8b919c; }
   .tabs td:first-child { width: auto; color: inherit; max-width: 360px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; }
+  .note { background: #4d4420; color: #e6cf7a; border-radius: 6px; padding: 8px 12px; margin: 6px 0 10px; font-size: 13px; }
+  button { background: #2a2e37; color: #e4e6eb; border: 0; border-radius: 6px; padding: 7px 12px; font: inherit; cursor: pointer; }
+  button:hover { background: #3a3f4a; } button.primary { background: #4b6bff; }
+  .exts td:first-child { width: auto; color: inherit; } .exts td { vertical-align: middle; } .exts small { color: #8b919c; }
+  label.pick { display: flex; align-items: center; gap: 10px; padding: 6px 0; border-top: 1px solid #2a2e37; }
+  label.pick input { width: 16px; height: 16px; }
 </style>
 </head>
 <body>
@@ -48,6 +54,14 @@
     <div class="row"><div class="t">Search engine<small>Used when you type something that is not an address.</small></div>
       <select id="search_engine"><option value="duckduckgo">DuckDuckGo</option><option value="google">Google</option><option value="bing">Bing</option><option value="brave">Brave Search</option></select></div>
     <div class="row"><div class="t">Restore tabs on startup<small>Only the active tab is loaded; the rest start asleep.</small></div><input type="checkbox" id="restore_session"></div>
+  </section>
+
+  <section>
+    <h2>Extensions</h2>
+    <div class="row"><div class="t">Sync extensions from Chrome<small>Copies the extensions you pick from your Chrome profile into WRisp. Chrome is only read, never changed. Each extension uses extra memory, so pick only what you need.</small></div><button id="ext-sync">Sync from Chrome</button></div>
+    <div id="ext-restart" class="note" style="display:none">Restart WRisp to apply extension changes.</div>
+    <div id="ext-found" style="display:none"></div>
+    <table id="ext-list" class="exts"></table>
   </section>
 
   <section>
@@ -98,6 +112,35 @@
     el('tabs').innerHTML = d.tabs.map((t) =>
       '<tr><td title="' + esc(t.url) + '">' + esc(t.title || t.url || 'New tab') + '</td><td><span class="pill ' + t.state + '">' + t.state + '</span></td></tr>').join('');
   };
+
+  const E = (x) => String(x).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  let found = [];
+  const restart = () => { el('ext-restart').style.display = 'block'; };
+  window.setExtScan = (list) => {
+    found = list;
+    const box = el('ext-found');
+    box.style.display = 'block';
+    if (!list.length) { box.innerHTML = '<div class="row"><div class="t">No Chrome extensions found.<small>Is Chrome installed for this Windows user?</small></div></div>'; return; }
+    box.innerHTML = list.map((x, i) => '<label class="pick"><input type="checkbox" data-i="' + i + '"' + (x.installed ? ' disabled checked' : '') + '><span>' + E(x.name) +
+      ' <small>v' + E(x.version) + (x.installed ? ' - already added' : '') + '</small></span></label>').join('') +
+      '<div class="row"><div class="t"></div><button class="primary" id="ext-go">Add selected</button></div>';
+    el('ext-go').onclick = () => {
+      const ids = [...box.querySelectorAll('input:checked:not(:disabled)')].map((c) => found[+c.dataset.i].id);
+      if (ids.length) post({ t: 'extimport', ids });
+    };
+  };
+  window.setExtImported = (n) => {
+    if (n > 0) { restart(); el('ext-found').style.display = 'none'; }
+  };
+  window.setExtList = (list) => {
+    el('ext-list').innerHTML = list.length ? list.map((x) => '<tr><td>' + E(x.name) + ' <small>v' + E(x.version) + '</small></td><td style="text-align:right"><input type="checkbox" data-id="' + E(x.id) +
+      '"' + (x.enabled ? ' checked' : '') + ' title="On / off"></td><td style="text-align:right"><button data-rm="' + E(x.id) + '">Remove</button></td></tr>').join('')
+      : '<tr><td><small>No extensions yet. Press "Sync from Chrome".</small></td></tr>';
+    for (const c of el('ext-list').querySelectorAll('input[data-id]')) c.onchange = () => { post({ t: 'exttoggle', id: c.dataset.id, enabled: c.checked }); restart(); };
+    for (const b of el('ext-list').querySelectorAll('button[data-rm]')) b.onclick = () => { post({ t: 'extremove', id: b.dataset.rm }); restart(); };
+  };
+  el('ext-sync').onclick = () => post({ t: 'extscan' });
+  post({ t: 'extlist' });
   post({ t: 'settingsget' });
 </script>
 </body>

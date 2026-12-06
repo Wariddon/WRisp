@@ -8,6 +8,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod settings;
+mod ext;
 mod store;
 #[cfg(windows)]
 mod winhooks;
@@ -73,6 +74,9 @@ fn page_html(p: Page) -> &'static str {
 
 // Same args for every webview (WebView2 requires a shared environment).
 #[cfg(windows)]
+/// Whether extension support was switched on at startup (must stay fixed for the whole run).
+static EXT_ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
 fn browser_args() -> String {
     let mut a = String::from(
         "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
@@ -160,6 +164,11 @@ enum UiMsg {
     Devtools,
     OpenSettings,
     SettingsGet,
+    ExtScan,
+    ExtList,
+    ExtImport { ids: Vec<String> },
+    ExtToggle { id: String, enabled: bool },
+    ExtRemove { id: String },
     SettingsSet { settings: Settings },
     OpenHistory,
     OpenBookmarks,
@@ -344,7 +353,8 @@ impl App {
                         UiMsg::New | UiMsg::CloseActive | UiMsg::Next | UiMsg::Prev | UiMsg::FocusUrl
                         | UiMsg::Devtools | UiMsg::OpenSettings | UiMsg::OpenHistory | UiMsg::OpenBookmarks
                         | UiMsg::ToggleBookmark => true,
-                        UiMsg::SettingsGet | UiMsg::SettingsSet { .. } => page == Some(Page::Settings),
+                        UiMsg::SettingsGet | UiMsg::SettingsSet { .. } | UiMsg::ExtScan | UiMsg::ExtList | UiMsg::ExtImport { .. }
+                        | UiMsg::ExtToggle { .. } | UiMsg::ExtRemove { .. } => page == Some(Page::Settings),
                         UiMsg::HistoryQuery { .. } | UiMsg::HistoryDelete { .. } | UiMsg::HistoryClear { .. } => {
                             page == Some(Page::History)
                         }
@@ -381,6 +391,10 @@ impl App {
         {
             use wry::WebViewBuilderExtWindows;
             b = b.with_additional_browser_args(browser_args());
+            if *EXT_ON.get().unwrap_or(&false) {
+                // Same data folder as the toolbar view, so the flag must match.
+                b = b.with_browser_extensions_enabled(true);
+            }
         }
         b = if let Some(p) = page {
             b.with_html(page_html(p))
@@ -644,6 +658,20 @@ impl App {
         }
     }
 
+    fn settings_js(&self, js: &str) {
+        if self.active_page() == Some(Page::Settings) {
+            if let Some(v) = self.active_view() {
+                let _ = v.evaluate_script(js);
+            }
+        }
+    }
+
+    fn push_ext_list(&self) {
+        let json = serde_json::to_string(&ext::installed()).unwrap_or_else(|_| "[]".into());
+        let loaded = *EXT_ON.get().unwrap_or(&false);
+        self.settings_js(&format!("window.setExtList({json},{loaded})"));
+    }
+
     fn push_settings_page(&self) {
         if self.active_page() != Some(Page::Settings) {
             return;
@@ -853,6 +881,24 @@ impl App {
                 }
             }
             UiMsg::SettingsGet => self.push_settings_page(),
+            UiMsg::ExtScan => {
+                let json = serde_json::to_string(&ext::scan_chrome()).unwrap_or_else(|_| "[]".into());
+                self.settings_js(&format!("window.setExtScan({json})"));
+            }
+            UiMsg::ExtList => self.push_ext_list(),
+            UiMsg::ExtImport { ids } => {
+                let n = ext::import(&ids);
+                self.push_ext_list();
+                self.settings_js(&format!("window.setExtImported({n})"));
+            }
+            UiMsg::ExtToggle { id, enabled } => {
+                ext::set_enabled(&id, enabled);
+                self.push_ext_list();
+            }
+            UiMsg::ExtRemove { id } => {
+                ext::remove(&id);
+                self.push_ext_list();
+            }
             UiMsg::SettingsSet { settings } => self.apply_settings(settings),
             UiMsg::Devtools => {
                 if self.settings.devtools {
@@ -991,6 +1037,14 @@ fn main() {
     {
         use wry::WebViewBuilderExtWindows;
         chrome_builder = chrome_builder.with_additional_browser_args(browser_args());
+        let ext_on = ext::has_active();
+        let _ = EXT_ON.set(ext_on);
+        if ext_on {
+            if let Some(dir) = ext::active_dir() {
+                // Loaded once, by the first (toolbar) view; every tab shares the profile.
+                chrome_builder = chrome_builder.with_browser_extensions_enabled(true).with_extensions_path(dir);
+            }
+        }
     }
     let scale = window.scale_factor();
     let size = window.inner_size().to_logical::<f64>(scale);

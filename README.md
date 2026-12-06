@@ -70,3 +70,9 @@ Tabs are saved to `%APPDATA%\WRisp\session.json` and restored on the next launch
 - No extra resident RAM by design: history is an append-only `history.jsonl` in `%APPDATA%\WRisp` that is never kept in memory (only the newest ~2 MB is scanned on demand, a lookup took ~10 ms on 20,000 entries). Bookmarks are a small list in `bookmarks.json`.
 - Measured with 20,000 history entries + 600 bookmarks: baseline 176 MB vs 181 MB average private working set (4 runs each, within run-to-run noise of about ±10 MB).
 - Privacy: history is stored as plain text on your disk; use "Clear all" on the history page to wipe it. There is no incognito mode yet.
+
+## Extensions (v0.6.0)
+Settings > Extensions > **Sync from Chrome** lists the extensions in your Chrome profile (read only); tick the ones you want and press **Add selected**. They are copied (unpacked) to `%APPDATA%\WRisp\extensions`, can be switched on/off or removed there, and apply after restarting WRisp.
+- Uses WebView2's extension support: Manifest V3 extensions generally work, but not every Chrome API is available, so some extensions may not work.
+- Not available yet: toolbar icons / popups for extensions, installing from the Chrome Web Store.
+- With no extension enabled nothing extra is loaded. One tiny test extension measured within noise (3 runs each: 188/185/192 MB vs 190/191/186 MB); real extensions with background pages will cost more.
