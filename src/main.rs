@@ -342,7 +342,15 @@ fn main() {
         sys: System::new().expect("init system info"),
         last_mem_poll: Instant::now() - Duration::from_secs(60),
     };
-    app.new_tab("");
+    // WRISP_OPEN="url1;url2" opens those tabs at startup (used for benchmarking).
+    match std::env::var("WRISP_OPEN") {
+        Ok(list) if !list.trim().is_empty() => {
+            for u in list.split(';').map(str::trim).filter(|u| !u.is_empty()) {
+                app.new_tab(u);
+            }
+        }
+        _ => app.new_tab(""),
+    }
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_secs(1));
