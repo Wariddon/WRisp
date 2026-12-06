@@ -48,6 +48,9 @@ Requires Rust and the WebView2 runtime (preinstalled on Windows 11).
 | `Ctrl+W` | Close tab |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous tab |
 | `Ctrl+L` | Focus the address bar |
+| `Ctrl+D` | Bookmark / un-bookmark this page |
+| `Ctrl+Shift+O` | Bookmarks page |
+| `Ctrl+H` | History page |
 
 Shortcuts also work while a web page has focus. Links that open a new window (`target=_blank`, `window.open`) open as a new WRisp tab; only the foreground tab may do this (basic popup blocking).
 
@@ -61,3 +64,9 @@ Tabs are saved to `%APPDATA%\WRisp\session.json` and restored on the next launch
 - Chrome extension loading (unpacked, via WebView2)
 - Built-in content blocker
 - Bookmarks, history, downloads panel, find in page
+
+## History, bookmarks and suggestions (v0.5.0)
+- Address-bar suggestions (bookmarks first, then history ranked by host match, visit count and recency), a star button / `Ctrl+D`, a history page (search, delete, clear hour/24h/all) and a bookmarks page with **Import from Chrome**.
+- No extra resident RAM by design: history is an append-only `history.jsonl` in `%APPDATA%\WRisp` that is never kept in memory (only the newest ~2 MB is scanned on demand, a lookup took ~10 ms on 20,000 entries). Bookmarks are a small list in `bookmarks.json`.
+- Measured with 20,000 history entries + 600 bookmarks: baseline 176 MB vs 181 MB average private working set (4 runs each, within run-to-run noise of about ±10 MB).
+- Privacy: history is stored as plain text on your disk; use "Clear all" on the history page to wipe it. There is no incognito mode yet.

@@ -148,6 +148,15 @@ pub fn private_bytes(pids: &[u32]) -> u64 {
     total
 }
 
+/// Bring a webview's window to the top of its siblings (used so the toolbar's
+/// suggestion list is drawn above the page).
+pub fn raise(view: &WebView) {
+    use windows::Win32::UI::WindowsAndMessaging::{SetWindowPos, HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE};
+    unsafe {
+        let _ = SetWindowPos(view.hwnd(), Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+}
+
 pub fn wake(view: &WebView) {
     unsafe {
         if let Ok(w3) = view.webview().cast::<ICoreWebView2_3>() {

@@ -1,0 +1,64 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Bookmarks</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #16181d; color: #e4e6eb; font: 14px "Segoe UI", sans-serif; }
+  main { max-width: 860px; margin: 0 auto; padding: 24px 24px 60px; }
+  h1 { font-size: 24px; margin: 0 0 14px; } h1 b { color: #7aa2ff; }
+  .top { display: flex; gap: 10px; margin-bottom: 10px; }
+  #q { flex: 1; background: #12141a; color: #e4e6eb; border: 1px solid #3a3f4a; border-radius: 8px; padding: 8px 12px; font: inherit; outline: none; }
+  #q:focus { border-color: #7aa2ff; }
+  button { background: #2a2e37; color: #e4e6eb; border: 0; border-radius: 6px; padding: 7px 12px; font: inherit; cursor: pointer; }
+  button:hover { background: #3a3f4a; }
+  #msg { color: #8fd19e; min-height: 20px; margin-bottom: 8px; font-size: 13px; }
+  .row { display: flex; align-items: center; gap: 12px; padding: 7px 8px; border-radius: 6px; }
+  .row:hover { background: #1f222a; }
+  .star { flex: none; color: #f2c94c; }
+  .main { flex: 1; min-width: 0; cursor: pointer; }
+  .t { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .u { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: #8b919c; font-size: 12px; }
+  .x { flex: none; visibility: hidden; padding: 2px 8px; }
+  .row:hover .x { visibility: visible; }
+  .empty { color: #8b919c; padding: 30px 0; text-align: center; }
+</style>
+</head>
+<body>
+<main>
+  <h1><b>WR</b>isp bookmarks</h1>
+  <div class="top">
+    <input id="q" placeholder="Filter bookmarks" autocomplete="off" spellcheck="false">
+    <button id="import" title="Copy bookmarks from your Chrome profile">Import from Chrome</button>
+  </div>
+  <div id="msg"></div>
+  <div id="list"></div>
+</main>
+<script>
+  const post = (o) => window.ipc.postMessage(JSON.stringify(o));
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  let all = [];
+
+  function render() {
+    const f = $('q').value.toLowerCase().split(/\s+/).filter(Boolean);
+    const rows = all.filter((b) => f.every((w) => (b.title + ' ' + b.url).toLowerCase().includes(w)));
+    if (!rows.length) { $('list').innerHTML = '<div class="empty">' + (all.length ? 'No match.' : 'No bookmarks yet. Press Ctrl+D on a page, or import from Chrome.') + '</div>'; return; }
+    $('list').innerHTML = rows.map((b, i) =>
+      '<div class="row"><span class="star">&#9733;</span><div class="main" data-u="' + esc(b.url) + '"><div class="t">' + esc(b.title || b.url) +
+      '</div><div class="u">' + esc(b.url) + '</div></div><button class="x" data-u="' + esc(b.url) + '" title="Remove bookmark">&#10005;</button></div>').join('');
+    for (const e of document.querySelectorAll('.main')) e.onclick = () => post({ t: 'openurl', url: e.dataset.u });
+    for (const e of document.querySelectorAll('.x')) e.onclick = () => post({ t: 'bookmarkremove', url: e.dataset.u });
+  }
+  window.setBookmarks = (list) => { all = list; render(); };
+  window.setImported = (added, total) => {
+    $('msg').textContent = total === 0 ? 'No Chrome bookmarks found.' : 'Imported ' + added + ' new bookmark' + (added === 1 ? '' : 's') + ' (' + total + ' found in Chrome).';
+  };
+  $('q').addEventListener('input', render);
+  $('import').onclick = () => post({ t: 'bookmarkimport' });
+  post({ t: 'bookmarksget' });
+</script>
+</body>
+</html>

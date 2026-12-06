@@ -8,6 +8,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod settings;
+mod store;
 #[cfg(windows)]
 mod winhooks;
 
@@ -16,6 +17,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use settings::Settings;
+use store::Bookmark;
 use sysinfo::{Pid, ProcessesToUpdate, System};
 use tao::dpi::{LogicalSize, PhysicalPosition};
 use tao::event::{ElementState, Event, MouseButton, WindowEvent};
@@ -30,7 +32,44 @@ const BORDER: f64 = 5.0;
 const UI_HTML: &str = include_str!("ui.html");
 const START_HTML: &str = include_str!("start.html");
 const SETTINGS_HTML: &str = include_str!("settings.html");
-const SETTINGS_URL: &str = "wrisp://settings";
+const HISTORY_HTML: &str = include_str!("history.html");
+const BOOKMARKS_HTML: &str = include_str!("bookmarks.html");
+/// Height of one omnibox suggestion row (logical px); must match ui.html.
+const SUGGEST_ROW: f64 = 36.0;
+
+/// Built-in pages (`wrisp://...`). They are ordinary tabs, so they nap and are
+/// destroyed like any other and cost nothing while closed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Page {
+    Settings,
+    History,
+    Bookmarks,
+}
+
+fn page_of(url: &str) -> Option<Page> {
+    match url {
+        "wrisp://settings" => Some(Page::Settings),
+        "wrisp://history" => Some(Page::History),
+        "wrisp://bookmarks" => Some(Page::Bookmarks),
+        _ => None,
+    }
+}
+
+fn page_url(p: Page) -> &'static str {
+    match p {
+        Page::Settings => "wrisp://settings",
+        Page::History => "wrisp://history",
+        Page::Bookmarks => "wrisp://bookmarks",
+    }
+}
+
+fn page_html(p: Page) -> &'static str {
+    match p {
+        Page::Settings => SETTINGS_HTML,
+        Page::History => HISTORY_HTML,
+        Page::Bookmarks => BOOKMARKS_HTML,
+    }
+}
 
 // Same args for every webview (WebView2 requires a shared environment).
 #[cfg(windows)]
@@ -62,16 +101,15 @@ const HOTKEY_JS: &str = r#"
       else if (k === 'w' && !e.shiftKey) m = 'closeactive';
       else if (k === 'l' && !e.shiftKey) m = 'focusurl';
       else if (e.key === ',') m = 'opensettings';
+      else if (k === 'h' && !e.shiftKey) m = 'openhistory';
+      else if (k === 'o' && e.shiftKey) m = 'openbookmarks';
+      else if (k === 'd' && !e.shiftKey) m = 'togglebookmark';
       else if (e.key === 'Tab') m = e.shiftKey ? 'prev' : 'next';
     }
     if (m) { e.preventDefault(); window.ipc.postMessage(JSON.stringify({ t: m })); }
   }, true);
 })();
 "#;
-
-fn is_settings(url: &str) -> bool {
-    url == SETTINGS_URL
-}
 
 fn light_sleep(_v: &WebView) {
     #[cfg(windows)]
@@ -123,6 +161,18 @@ enum UiMsg {
     OpenSettings,
     SettingsGet,
     SettingsSet { settings: Settings },
+    OpenHistory,
+    OpenBookmarks,
+    ToggleBookmark,
+    Suggest { q: String },
+    SuggestClose,
+    HistoryQuery { q: String },
+    HistoryDelete { url: String },
+    HistoryClear { range: String },
+    BookmarksGet,
+    BookmarkRemove { url: String },
+    BookmarkImport,
+    OpenUrl { url: String },
     Drag,
     Minimize,
     ToggleMax,
@@ -157,6 +207,15 @@ struct Tab {
     last_active: Instant,
     /// Stage 1 sleep reached: page alive but trimmed/paused.
     nap: bool,
+    /// Visit waiting to be written to history (url, title, when the title arrived).
+    log: Option<(String, String, Instant)>,
+    logged_url: String,
+}
+
+impl Tab {
+    fn new(id: u32, url: &str, title: &str) -> Tab {
+        Tab { id, url: url.to_string(), title: title.to_string(), view: None, last_active: Instant::now(), nap: false, log: None, logged_url: String::new() }
+    }
 }
 
 struct App {
@@ -182,6 +241,12 @@ struct App {
     last_save: Instant,
     last_saved_json: String,
     cursor: PhysicalPosition<f64>,
+    bookmarks: Vec<Bookmark>,
+    /// Rows currently shown in the omnibox dropdown (0 = closed).
+    suggest_rows: usize,
+    started: Instant,
+    /// Test hook: WRISP_SUGGEST_TEST="query" runs one suggestion lookup and times it.
+    suggest_test: Option<String>,
 }
 
 fn normalize_input(input: &str, settings: &Settings) -> String {
@@ -189,7 +254,7 @@ fn normalize_input(input: &str, settings: &Settings) -> String {
     if s.is_empty() {
         return String::new();
     }
-    if s == SETTINGS_URL {
+    if page_of(s).is_some() {
         return s.to_string();
     }
     if s.starts_with("http://") || s.starts_with("https://") || s.starts_with("file://") {
@@ -230,9 +295,11 @@ impl App {
     fn chrome_bounds(&self) -> Rect {
         let (w, _) = self.logical_size();
         let b = self.border();
+        // The toolbar grows downward while the suggestion list is open.
+        let extra = if self.suggest_rows > 0 { self.suggest_rows as f64 * SUGGEST_ROW + 10.0 } else { 0.0 };
         Rect {
             position: LogicalPosition::new(b, b).into(),
-            size: WLogicalSize::new((w - 2.0 * b).max(1.0), CHROME_HEIGHT).into(),
+            size: WLogicalSize::new((w - 2.0 * b).max(1.0), CHROME_HEIGHT + extra).into(),
         }
     }
 
@@ -264,18 +331,27 @@ impl App {
         let title_proxy = self.proxy.clone();
         let ipc_proxy = self.proxy.clone();
         let win_proxy = self.proxy.clone();
-        let internal = is_settings(url);
+        let page = page_of(url);
+        let internal = page.is_some();
         let mut b = WebViewBuilder::new()
             .with_bounds(self.content_bounds())
             .with_devtools(self.settings.devtools)
-            // Pages may only send a small set of shortcut messages. Settings
-            // messages are accepted only from the internal settings page.
+            // Pages may only send a small set of shortcut messages. Each built-in
+            // page may additionally send only its own data messages.
             .with_ipc_handler(move |req| {
                 if let Ok(m) = serde_json::from_str::<UiMsg>(req.body()) {
-                    let ok = match m {
+                    let ok = match &m {
                         UiMsg::New | UiMsg::CloseActive | UiMsg::Next | UiMsg::Prev | UiMsg::FocusUrl
-                        | UiMsg::Devtools | UiMsg::OpenSettings => true,
-                        UiMsg::SettingsGet | UiMsg::SettingsSet { .. } => internal,
+                        | UiMsg::Devtools | UiMsg::OpenSettings | UiMsg::OpenHistory | UiMsg::OpenBookmarks
+                        | UiMsg::ToggleBookmark => true,
+                        UiMsg::SettingsGet | UiMsg::SettingsSet { .. } => page == Some(Page::Settings),
+                        UiMsg::HistoryQuery { .. } | UiMsg::HistoryDelete { .. } | UiMsg::HistoryClear { .. } => {
+                            page == Some(Page::History)
+                        }
+                        UiMsg::BookmarksGet | UiMsg::BookmarkRemove { .. } | UiMsg::BookmarkImport => {
+                            page == Some(Page::Bookmarks)
+                        }
+                        UiMsg::OpenUrl { .. } => matches!(page, Some(Page::History) | Some(Page::Bookmarks)),
                         _ => false,
                     };
                     if ok {
@@ -306,8 +382,8 @@ impl App {
             use wry::WebViewBuilderExtWindows;
             b = b.with_additional_browser_args(browser_args());
         }
-        b = if internal {
-            b.with_html(SETTINGS_HTML)
+        b = if let Some(p) = page {
+            b.with_html(page_html(p))
         } else if url.is_empty() {
             b.with_html(START_HTML)
         } else {
@@ -324,14 +400,15 @@ impl App {
     fn new_tab(&mut self, url: &str) {
         let id = self.next_id;
         self.next_id += 1;
-        self.tabs.push(Tab { id, url: url.to_string(), title: String::new(), view: None, last_active: Instant::now(), nap: false });
+        self.tabs.push(Tab::new(id, url, ""));
         self.activate(id);
     }
 
-    fn open_settings(&mut self) {
-        match self.tabs.iter().find(|t| is_settings(&t.url)).map(|t| t.id) {
+    fn open_page(&mut self, p: Page) {
+        let url = page_url(p);
+        match self.tabs.iter().find(|t| t.url == url).map(|t| t.id) {
             Some(id) => self.activate(id),
-            None => self.new_tab(SETTINGS_URL),
+            None => self.new_tab(url),
         }
     }
 
@@ -400,8 +477,8 @@ impl App {
         self.tabs.iter().find(|t| t.id == self.active).and_then(|t| t.view.as_ref())
     }
 
-    fn active_is_settings(&self) -> bool {
-        self.tabs.iter().find(|t| t.id == self.active).is_some_and(|t| is_settings(&t.url))
+    fn active_page(&self) -> Option<Page> {
+        self.tabs.iter().find(|t| t.id == self.active).and_then(|t| page_of(&t.url))
     }
 
     fn suspend_idle_tabs(&mut self) {
@@ -447,10 +524,111 @@ impl App {
         let tabs: Vec<_> = self
             .tabs
             .iter()
-            .map(|t| serde_json::json!({ "id": t.id, "url": t.url, "title": t.title, "asleep": t.view.is_none(), "nap": t.nap }))
+            .map(|t| {
+                let marked = self.bookmarks.iter().any(|b| b.url == t.url);
+                serde_json::json!({ "id": t.id, "url": t.url, "title": t.title, "asleep": t.view.is_none(), "nap": t.nap, "bookmarked": marked })
+            })
             .collect();
         let state = serde_json::json!({ "tabs": tabs, "active": self.active });
         let _ = self.chrome.evaluate_script(&format!("window.setState({state})"));
+    }
+
+    // ---- bookmarks, history, omnibox ----
+
+    fn set_suggest_rows(&mut self, n: usize) {
+        if n != self.suggest_rows {
+            self.suggest_rows = n;
+            let _ = self.chrome.set_bounds(self.chrome_bounds());
+        }
+        // The toolbar must be above the page while it overlaps it.
+        #[cfg(windows)]
+        if n > 0 {
+            winhooks::raise(&self.chrome);
+        }
+    }
+
+    fn suggest(&mut self, q: &str) {
+        let items = if q.trim().is_empty() { Vec::new() } else { store::suggest(q, &self.bookmarks, 6) };
+        self.set_suggest_rows(items.len());
+        let json = serde_json::to_string(&items).unwrap_or_else(|_| "[]".into());
+        let _ = self.chrome.evaluate_script(&format!("window.setSuggestions({json},{})", serde_json::json!(q)));
+    }
+
+    fn toggle_bookmark(&mut self) {
+        let Some(t) = self.tabs.iter().find(|t| t.id == self.active) else { return };
+        let url = t.url.clone();
+        if !(url.starts_with("http://") || url.starts_with("https://")) {
+            return;
+        }
+        let title = if t.title.is_empty() { url.clone() } else { t.title.clone() };
+        if let Some(i) = self.bookmarks.iter().position(|b| b.url == url) {
+            self.bookmarks.remove(i);
+        } else {
+            self.bookmarks.push(Bookmark { title, url, added: store::now() });
+        }
+        store::save_bookmarks(&self.bookmarks);
+        self.push_state();
+        self.push_bookmarks_page();
+    }
+
+    fn push_bookmarks_page(&self) {
+        if self.active_page() != Some(Page::Bookmarks) {
+            return;
+        }
+        let Some(v) = self.active_view() else { return };
+        let mut list = self.bookmarks.clone();
+        list.sort_by(|a, b| b.added.cmp(&a.added));
+        let json = serde_json::to_string(&list).unwrap_or_else(|_| "[]".into());
+        let _ = v.evaluate_script(&format!("window.setBookmarks({json})"));
+    }
+
+    fn import_chrome_bookmarks(&mut self) {
+        let found = store::read_chrome_bookmarks();
+        let total = found.len();
+        let mut added = 0usize;
+        for b in found {
+            if !self.bookmarks.iter().any(|x| x.url == b.url) {
+                self.bookmarks.push(b);
+                added += 1;
+            }
+        }
+        if added > 0 {
+            store::save_bookmarks(&self.bookmarks);
+        }
+        self.push_state();
+        self.push_bookmarks_page();
+        if let Some(v) = self.active_view() {
+            let _ = v.evaluate_script(&format!("window.setImported({added},{total})"));
+        }
+    }
+
+    fn history_query(&self, q: &str) {
+        if self.active_page() != Some(Page::History) {
+            return;
+        }
+        let Some(v) = self.active_view() else { return };
+        let rows = store::recent_visits(q, 300);
+        let json = serde_json::to_string(&rows).unwrap_or_else(|_| "[]".into());
+        let _ = v.evaluate_script(&format!("window.setHistory({json},{})", serde_json::json!(q)));
+    }
+
+    /// Write visits whose title has settled for 2 s to the history log.
+    fn flush_visit_log(&mut self) {
+        if !self.persist {
+            return;
+        }
+        for t in self.tabs.iter_mut() {
+            let due = t.log.as_ref().is_some_and(|(_, _, at)| at.elapsed() >= Duration::from_secs(2));
+            if !due {
+                continue;
+            }
+            if let Some((u, title, _)) = t.log.take() {
+                if u != t.logged_url && (u.starts_with("http://") || u.starts_with("https://")) {
+                    store::record_visit(&u, &title);
+                    t.logged_url = u;
+                }
+            }
+        }
     }
 
     // ---- settings page ----
@@ -467,7 +645,7 @@ impl App {
     }
 
     fn push_settings_page(&self) {
-        if !self.active_is_settings() {
+        if self.active_page() != Some(Page::Settings) {
             return;
         }
         let Some(v) = self.active_view() else { return };
@@ -552,7 +730,7 @@ impl App {
         for st in &sess.tabs {
             let id = self.next_id;
             self.next_id += 1;
-            self.tabs.push(Tab { id, url: st.url.clone(), title: st.title.clone(), view: None, last_active: Instant::now(), nap: false });
+            self.tabs.push(Tab::new(id, &st.url, &st.title));
         }
         let active_idx = sess.active.min(self.tabs.len() - 1);
         let active_id = self.tabs[active_idx].id;
@@ -651,7 +829,29 @@ impl App {
             UiMsg::Next => self.cycle_tab(1),
             UiMsg::Prev => self.cycle_tab(-1),
             UiMsg::FocusUrl => self.focus_url(),
-            UiMsg::OpenSettings => self.open_settings(),
+            UiMsg::OpenSettings => self.open_page(Page::Settings),
+            UiMsg::OpenHistory => self.open_page(Page::History),
+            UiMsg::OpenBookmarks => self.open_page(Page::Bookmarks),
+            UiMsg::ToggleBookmark => self.toggle_bookmark(),
+            UiMsg::Suggest { q } => self.suggest(&q),
+            UiMsg::SuggestClose => self.set_suggest_rows(0),
+            UiMsg::HistoryQuery { q } => self.history_query(&q),
+            UiMsg::HistoryDelete { url } => store::delete_url(&url),
+            UiMsg::HistoryClear { range } => store::clear(&range),
+            UiMsg::BookmarksGet => self.push_bookmarks_page(),
+            UiMsg::BookmarkRemove { url } => {
+                self.bookmarks.retain(|b| b.url != url);
+                store::save_bookmarks(&self.bookmarks);
+                self.push_state();
+                self.push_bookmarks_page();
+            }
+            UiMsg::BookmarkImport => self.import_chrome_bookmarks(),
+            UiMsg::OpenUrl { url } => {
+                // Built-in pages may open web addresses only.
+                if url.starts_with("http://") || url.starts_with("https://") {
+                    self.handle_msg(UiMsg::Go { url });
+                }
+            }
             UiMsg::SettingsGet => self.push_settings_page(),
             UiMsg::SettingsSet { settings } => self.apply_settings(settings),
             UiMsg::Devtools => {
@@ -679,15 +879,16 @@ impl App {
                 let _ = self.proxy.send_event(UserEvent::Quit);
             }
             UiMsg::Go { url } => {
+                self.set_suggest_rows(0);
                 let url = normalize_input(&url, &self.settings);
                 if url.is_empty() {
                     return;
                 }
                 let active = self.active;
                 if let Some(idx) = self.tabs.iter().position(|t| t.id == active) {
-                    // Leaving the settings page, or going to it, needs a fresh view:
-                    // the settings view has a privileged message handler.
-                    let rebuild = is_settings(&self.tabs[idx].url) || is_settings(&url);
+                    // Leaving a built-in page, or going to one, needs a fresh view:
+                    // those views have privileged message handlers.
+                    let rebuild = page_of(&self.tabs[idx].url).is_some() || page_of(&url).is_some();
                     self.tabs[idx].url = url.clone();
                     if rebuild {
                         self.tabs[idx].view = None;
@@ -768,6 +969,7 @@ fn main() {
     }
     let window = wb.build(&event_loop).expect("create window");
 
+    store::compact_if_needed();
     let mut settings = settings::load();
     #[cfg(windows)]
     if std::env::var("WRISP_ADBLOCK").as_deref() == Ok("0") {
@@ -826,6 +1028,10 @@ fn main() {
         last_save: Instant::now(),
         last_saved_json: String::new(),
         cursor: PhysicalPosition::new(-1.0, -1.0),
+        bookmarks: store::load_bookmarks(),
+        suggest_rows: 0,
+        started: Instant::now(),
+        suggest_test: std::env::var("WRISP_SUGGEST_TEST").ok(),
     };
     if benchmark {
         for u in open_list.split(';').map(str::trim).filter(|u| !u.is_empty()) {
@@ -888,6 +1094,9 @@ fn main() {
             }
             Event::UserEvent(UserEvent::Title(id, title)) => {
                 if let Some(t) = app.tabs.iter_mut().find(|t| t.id == id) {
+                    if t.url.starts_with("http://") || t.url.starts_with("https://") {
+                        t.log = Some((t.url.clone(), title.clone(), Instant::now()));
+                    }
                     t.title = title;
                 }
                 app.push_state();
@@ -896,6 +1105,17 @@ fn main() {
                 app.suspend_idle_tabs();
                 app.poll_memory();
                 app.save_session(false);
+                app.flush_visit_log();
+                if app.suggest_test.is_some() && app.started.elapsed() >= Duration::from_secs(6) {
+                    if let Some(q) = app.suggest_test.take() {
+                        let t0 = Instant::now();
+                        app.suggest(&q);
+                        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+                        if let Some(out) = std::env::var_os("WRISP_SUGGEST_OUT") {
+                            let _ = std::fs::write(out, format!("suggest_ms={ms:.2} rows={}\n", app.suggest_rows));
+                        }
+                    }
+                }
             }
             _ => {}
         }

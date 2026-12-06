@@ -1,0 +1,74 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>History</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #16181d; color: #e4e6eb; font: 14px "Segoe UI", sans-serif; }
+  main { max-width: 860px; margin: 0 auto; padding: 24px 24px 60px; }
+  h1 { font-size: 24px; margin: 0 0 14px; } h1 b { color: #7aa2ff; }
+  .top { display: flex; gap: 10px; margin-bottom: 14px; }
+  #q { flex: 1; background: #12141a; color: #e4e6eb; border: 1px solid #3a3f4a; border-radius: 8px; padding: 8px 12px; font: inherit; outline: none; }
+  #q:focus { border-color: #7aa2ff; }
+  button { background: #2a2e37; color: #e4e6eb; border: 0; border-radius: 6px; padding: 7px 12px; font: inherit; cursor: pointer; }
+  button:hover { background: #3a3f4a; } button.danger:hover { background: #7a2b2b; }
+  h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: #8b919c; margin: 18px 0 4px; }
+  .row { display: flex; align-items: center; gap: 12px; padding: 7px 8px; border-radius: 6px; }
+  .row:hover { background: #1f222a; }
+  .time { flex: none; width: 54px; color: #8b919c; font-size: 12px; }
+  .main { flex: 1; min-width: 0; cursor: pointer; }
+  .t { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .u { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: #8b919c; font-size: 12px; }
+  .x { flex: none; visibility: hidden; padding: 2px 8px; }
+  .row:hover .x { visibility: visible; }
+  .empty { color: #8b919c; padding: 30px 0; text-align: center; }
+</style>
+</head>
+<body>
+<main>
+  <h1><b>WR</b>isp history</h1>
+  <div class="top">
+    <input id="q" placeholder="Search history" autocomplete="off" spellcheck="false">
+    <button id="c-hour" class="danger">Clear last hour</button>
+    <button id="c-day" class="danger">Clear 24 hours</button>
+    <button id="c-all" class="danger">Clear all</button>
+  </div>
+  <div id="list"></div>
+</main>
+<script>
+  const post = (o) => window.ipc.postMessage(JSON.stringify(o));
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  let items = [];
+  const query = () => post({ t: 'historyquery', q: $('q').value });
+
+  window.setHistory = (list, q) => {
+    if (q !== $('q').value) return;
+    items = list;
+    if (!list.length) { $('list').innerHTML = '<div class="empty">No history found.</div>'; return; }
+    let day = '', html = '';
+    list.forEach((v, i) => {
+      const d = new Date(v.ts * 1000);
+      const label = d.toLocaleDateString(undefined, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
+      if (label !== day) { day = label; html += '<h2>' + esc(label) + '</h2>'; }
+      const time = d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+      html += '<div class="row"><span class="time">' + time + '</span><div class="main" data-i="' + i + '"><div class="t">' +
+        esc(v.t || v.u) + '</div><div class="u">' + esc(v.u) + '</div></div><button class="x" data-d="' + i + '" title="Remove from history">&#10005;</button></div>';
+    });
+    $('list').innerHTML = html;
+    for (const e of document.querySelectorAll('.main')) e.onclick = () => post({ t: 'openurl', url: items[+e.dataset.i].u });
+    for (const e of document.querySelectorAll('.x')) e.onclick = () => { post({ t: 'historydelete', url: items[+e.dataset.d].u }); setTimeout(query, 80); };
+  };
+
+  let timer;
+  $('q').addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(query, 120); });
+  const clear = (range, msg) => { if (confirm(msg)) { post({ t: 'historyclear', range }); setTimeout(query, 120); } };
+  $('c-hour').onclick = () => clear('hour', 'Remove history from the last hour?');
+  $('c-day').onclick = () => clear('day', 'Remove history from the last 24 hours?');
+  $('c-all').onclick = () => clear('all', 'Remove ALL browsing history? This cannot be undone.');
+  query();
+</script>
+</body>
+</html>
