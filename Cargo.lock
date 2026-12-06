@@ -2602,6 +2602,8 @@ dependencies = [
  "serde_json",
  "sysinfo",
  "tao",
+ "webview2-com",
+ "windows",
  "winresource",
  "wry",
 ]

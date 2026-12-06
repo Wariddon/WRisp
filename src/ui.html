@@ -11,6 +11,9 @@
          border-radius: 8px 8px 0 0; background: #262930; cursor: default; }
   .tab.active { background: #33373f; }
   .tab.asleep .title { opacity: .45; font-style: italic; }
+  .tab.nap .title { opacity: .7; }
+  #bar button#shield { width: auto; padding: 0 10px; font-size: 12px; color: #8fd19e; }
+  #bar button#shield.off { color: #8b919c; text-decoration: line-through; }
   .tab .title { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .tab .x { width: 18px; height: 18px; border-radius: 9px; text-align: center; line-height: 18px; color: #9aa0ab; }
   .tab .x:hover { background: #4a4f59; color: #fff; }
@@ -31,6 +34,7 @@
     <button id="fwd" title="Forward">&#8594;</button>
     <button id="reload" title="Reload">&#10227;</button>
     <input id="url" spellcheck="false" placeholder="Search or enter address">
+    <button id="shield" title="Ad and tracker blocker (click to toggle)">&#128737; 0</button>
     <span id="mem" title="Memory used by WRisp (all processes)"></span>
   </div>
 <script>
@@ -42,7 +46,7 @@
     tabsEl.innerHTML = '';
     for (const t of s.tabs) {
       const el = document.createElement('div');
-      el.className = 'tab' + (t.id === s.active ? ' active' : '') + (t.asleep ? ' asleep' : '');
+      el.className = 'tab' + (t.id === s.active ? ' active' : '') + (t.asleep ? ' asleep' : '') + (t.nap ? ' nap' : '');
       el.title = t.asleep ? 'Suspended - memory freed, reloads on click' : t.title;
       el.innerHTML = '<span class="title"></span><span class="x">&#10005;</span>';
       el.querySelector('.title').textContent = (t.asleep ? '\u{1F4A4} ' : '') + (t.title || t.url || 'New tab');
@@ -57,6 +61,13 @@
     const cur = s.tabs.find(t => t.id === s.active);
     if (cur && document.activeElement !== urlEl) urlEl.value = cur.url || '';
   };
+  window.setShield = (s) => {
+    const el = document.getElementById('shield');
+    el.className = s.on ? '' : 'off';
+    el.textContent = '\u{1F6E1} ' + s.count;
+    el.title = s.on ? 'Blocked ' + s.count + ' ad/tracker requests (click to turn off)' : 'Ad blocker is off (click to turn on)';
+  };
+  document.getElementById('shield').onclick = () => post({ t: 'adblock' });
   window.setMem = (txt) => { document.getElementById('mem').textContent = txt; };
 
   urlEl.addEventListener('keydown', (e) => {

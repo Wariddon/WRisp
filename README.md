@@ -2,16 +2,29 @@
 
 # WRisp
 
-**v0.2.0** A memory-frugal browser shell written in Rust. WRisp owns the window, tabs and memory policy; page rendering is delegated to the system WebView2 engine (Windows).
+**v0.3.0** A memory-frugal browser shell written in Rust. WRisp owns the window, tabs and memory policy; page rendering is delegated to the system WebView2 engine (Windows).
 
 ## Why
 
 Chrome uses a lot of RAM. WRisp keeps Chromium-class compatibility but manages memory aggressively:
 
-- **Tab suspension** - a background tab idle for 2 minutes has its webview destroyed (its renderer memory is freed) and is reloaded from its URL when you return. Override with `WRISP_SUSPEND_SECS=30`.
-- **Process / heap limits** - `--renderer-process-limit=4`, `--max-old-space-size=768`, background networking off.
-- **Live memory meter** - the top-right of the toolbar shows total RAM used by WRisp and its helper processes.
+- **Two-stage tab sleep.** After 30 s hidden, a tab is *napped*: WebView2 trims its memory and pauses it, but the page and its state stay intact. After 10 minutes it is *destroyed* and reloaded from its URL when you return. Tabs playing audio are never slept. Under low free RAM both stages happen 4x sooner.
+- **Ad / tracker blocker.** Requests to a short list of well-known ad and tracking hosts are blocked. Toggle with the shield button (shows how many were blocked).
+- **Process / heap limits and flags.** Low-end device mode, renderer process limit, V8 heap cap, background networking off, no autoplay without interaction.
+- **Live memory meter** in the toolbar.
 
+Tuning (environment variables): `WRISP_SLEEP_SECS` (default 30), `WRISP_SUSPEND_SECS` (default 600), `WRISP_ADBLOCK=0`.
+
+## Measured (8 pages, private working set, one run each, Windows 11)
+
+| Config | RAM |
+|---|---|
+| Chrome, fresh profile, 8 tabs loaded | 579 MB |
+| WRisp, 8 tabs loaded | 411 MB |
+| WRisp, same 8 tabs after nap stage (all pages kept) | 179 MB |
+| WRisp, after destroy stage (1 live tab) | 163 MB |
+
+Notes: single runs, so expect noise. The ad blocker made no measurable difference on these (mostly ad-free) pages. The flags alone changed little. Nearly all the saving comes from the nap stage. Scripts: `bench/bench.ps1` and `bench/bench-variants.ps1`.
 ## Run
 
 ```powershell

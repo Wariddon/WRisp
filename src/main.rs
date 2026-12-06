@@ -20,13 +20,43 @@ use wry::{NewWindowResponse, Rect, WebView, WebViewBuilder};
 const CHROME_HEIGHT: f64 = 76.0;
 const UI_HTML: &str = include_str!("ui.html");
 const START_HTML: &str = include_str!("start.html");
-const DEFAULT_SUSPEND_SECS: u64 = 120;
+// Stage 1 (nap: trim + pause, state kept) starts after 30s hidden. Stage 2
+// (destroy the webview, state lost) only after 10 minutes: benchmarks showed the
+// nap already frees most of the memory, so destroying early gains little.
+const DEFAULT_SUSPEND_SECS: u64 = 600;
 
 // Same args for every webview (WebView2 requires a shared environment).
 #[cfg(windows)]
 const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
-    --renderer-process-limit=4 --disable-background-networking \
+    --enable-low-end-device-mode --renderer-process-limit=3 \
+    --disable-background-networking --disable-component-update --disable-sync \
+    --autoplay-policy=document-user-activation-required \
     --js-flags=--max-old-space-size=768";
+
+#[cfg(windows)]
+mod winhooks;
+
+/// Stage 1 sleep: keep the page alive but trim and pause it.
+fn light_sleep(_v: &WebView) {
+    #[cfg(windows)]
+    winhooks::light_sleep(_v);
+}
+
+fn playing_audio(_v: &WebView) -> bool {
+    #[cfg(windows)]
+    {
+        winhooks::playing_audio(_v)
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+fn wake(_v: &WebView) {
+    #[cfg(windows)]
+    winhooks::wake(_v);
+}
 
 // Injected into every page so shortcuts work while a web page has focus.
 const HOTKEY_JS: &str = r#"
@@ -67,6 +97,7 @@ enum UiMsg {
     Next,
     Prev,
     FocusUrl,
+    Adblock,
     Go { url: String },
     Back,
     Fwd,
@@ -95,6 +126,8 @@ struct Tab {
     title: String,
     view: Option<WebView>,
     last_active: Instant,
+    /// Stage 1 sleep reached: page alive but trimmed/paused.
+    nap: bool,
 }
 
 struct App {
@@ -105,6 +138,9 @@ struct App {
     active: u32,
     next_id: u32,
     suspend_after: Duration,
+    sleep_after: Duration,
+    /// System is low on free RAM: sleep tabs sooner.
+    pressure: bool,
     sys: System,
     last_mem_poll: Instant,
     persist: bool,
@@ -186,13 +222,16 @@ impl App {
             b = b.with_additional_browser_args(BROWSER_ARGS);
         }
         b = if url.is_empty() { b.with_html(START_HTML) } else { b.with_url(url) };
-        b.build_as_child(&self.window).ok()
+        let view = b.build_as_child(&self.window).ok()?;
+        #[cfg(windows)]
+        winhooks::install_adblock(&view);
+        Some(view)
     }
 
     fn new_tab(&mut self, url: &str) {
         let id = self.next_id;
         self.next_id += 1;
-        self.tabs.push(Tab { id, url: url.to_string(), title: String::new(), view: None, last_active: Instant::now() });
+        self.tabs.push(Tab { id, url: url.to_string(), title: String::new(), view: None, last_active: Instant::now(), nap: false });
         self.activate(id);
     }
 
@@ -219,9 +258,13 @@ impl App {
             let view = self.build_view(id, &url);
             self.tabs[idx].view = view;
         } else if let Some(v) = &self.tabs[idx].view {
+            if self.tabs[idx].nap {
+                wake(v);
+            }
             let _ = v.set_visible(true);
             let _ = v.set_bounds(self.content_bounds());
         }
+        self.tabs[idx].nap = false;
         self.tabs[idx].last_active = Instant::now();
         self.push_state();
     }
@@ -258,12 +301,34 @@ impl App {
     }
 
     fn suspend_idle_tabs(&mut self) {
-        let limit = self.suspend_after;
+        // Under memory pressure everything happens 4x sooner.
+        let (destroy_after, nap_after) = if self.pressure {
+            ((self.suspend_after / 4).max(Duration::from_secs(20)), (self.sleep_after / 4).max(Duration::from_secs(5)))
+        } else {
+            (self.suspend_after, self.sleep_after)
+        };
         let active = self.active;
         let mut changed = false;
         for t in self.tabs.iter_mut() {
-            if t.id != active && t.view.is_some() && t.last_active.elapsed() >= limit {
+            if t.id == active || t.view.is_none() {
+                continue;
+            }
+            // A tab that is playing audio counts as in use and is never slept.
+            if t.view.as_ref().is_some_and(playing_audio) {
+                t.last_active = Instant::now();
+                continue;
+            }
+            let idle = t.last_active.elapsed();
+            if idle >= destroy_after {
+                // Stage 2: destroy the webview, freeing its renderer memory.
                 t.view = None;
+                t.nap = false;
+                changed = true;
+            } else if idle >= nap_after && !t.nap {
+                if let Some(v) = &t.view {
+                    light_sleep(v);
+                }
+                t.nap = true;
                 changed = true;
             }
         }
@@ -276,7 +341,7 @@ impl App {
         let tabs: Vec<_> = self
             .tabs
             .iter()
-            .map(|t| serde_json::json!({ "id": t.id, "url": t.url, "title": t.title, "asleep": t.view.is_none() }))
+            .map(|t| serde_json::json!({ "id": t.id, "url": t.url, "title": t.title, "asleep": t.view.is_none(), "nap": t.nap }))
             .collect();
         let state = serde_json::json!({ "tabs": tabs, "active": self.active });
         let _ = self.chrome.evaluate_script(&format!("window.setState({state})"));
@@ -323,7 +388,7 @@ impl App {
         for st in &sess.tabs {
             let id = self.next_id;
             self.next_id += 1;
-            self.tabs.push(Tab { id, url: st.url.clone(), title: st.title.clone(), view: None, last_active: Instant::now() });
+            self.tabs.push(Tab { id, url: st.url.clone(), title: st.title.clone(), view: None, last_active: Instant::now(), nap: false });
         }
         let active_idx = sess.active.min(self.tabs.len() - 1);
         let active_id = self.tabs[active_idx].id;
@@ -336,6 +401,20 @@ impl App {
             return;
         }
         self.last_mem_poll = Instant::now();
+        self.sys.refresh_memory();
+        let (total, avail) = (self.sys.total_memory(), self.sys.available_memory());
+        self.pressure = total > 0
+            && (avail * 100 / total < 15 || avail < 1_500_000_000)
+            && std::env::var_os("WRISP_NO_PRESSURE").is_none();
+        #[cfg(windows)]
+        {
+            use std::sync::atomic::Ordering;
+            let shield = serde_json::json!({
+                "on": winhooks::ADBLOCK.load(Ordering::Relaxed),
+                "count": winhooks::BLOCKED.load(Ordering::Relaxed),
+            });
+            let _ = self.chrome.evaluate_script(&format!("window.setShield({shield})"));
+        }
         self.sys.refresh_processes(ProcessesToUpdate::All, true);
         let me = Pid::from_u32(std::process::id());
         // Sum this process and all of its descendants (WebView2 helper processes).
@@ -354,6 +433,19 @@ impl App {
             }
         }
         let bytes: u64 = family.iter().filter_map(|p| self.sys.process(*p)).map(|p| p.memory()).sum();
+        // Optional machine-readable stats for benchmarking: WRISP_STATS_FILE=path
+        if let Some(path) = std::env::var_os("WRISP_STATS_FILE") {
+            #[cfg(windows)]
+            let blocked = winhooks::BLOCKED.load(std::sync::atomic::Ordering::Relaxed);
+            #[cfg(not(windows))]
+            let blocked = 0u64;
+            let live = self.tabs.iter().filter(|t| t.view.is_some()).count();
+            let naps = self.tabs.iter().filter(|t| t.nap).count();
+            let _ = std::fs::write(
+                path,
+                format!("tabs={} live={} napping={} blocked={} pressure={}\n", self.tabs.len(), live, naps, blocked, self.pressure),
+            );
+        }
         let txt = format!("{} MB", bytes / 1024 / 1024);
         let _ = self.chrome.evaluate_script(&format!("window.setMem({})", serde_json::json!(txt)));
     }
@@ -377,6 +469,19 @@ impl App {
             UiMsg::Next => self.cycle_tab(1),
             UiMsg::Prev => self.cycle_tab(-1),
             UiMsg::FocusUrl => self.focus_url(),
+            UiMsg::Adblock => {
+                #[cfg(windows)]
+                {
+                    use std::sync::atomic::Ordering;
+                    let on = winhooks::ADBLOCK.load(Ordering::Relaxed);
+                    winhooks::ADBLOCK.store(!on, Ordering::Relaxed);
+                    // Reload so the page is fetched with the new setting.
+                    if let Some(v) = self.active_view() {
+                        let _ = v.evaluate_script("location.reload()");
+                    }
+                    self.last_mem_poll = Instant::now() - Duration::from_secs(60);
+                }
+            }
             UiMsg::Go { url } => {
                 let url = normalize_input(&url);
                 if url.is_empty() {
@@ -447,6 +552,15 @@ fn main() {
         .and_then(|v| v.parse().ok())
         .unwrap_or(DEFAULT_SUSPEND_SECS);
 
+    let sleep_secs: u64 = std::env::var("WRISP_SLEEP_SECS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(30);
+    #[cfg(windows)]
+    if std::env::var("WRISP_ADBLOCK").as_deref() == Ok("0") {
+        winhooks::ADBLOCK.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+
     let ipc_proxy = proxy.clone();
     #[allow(unused_mut)]
     let mut chrome_builder = WebViewBuilder::new()
@@ -482,6 +596,8 @@ fn main() {
         active: 0,
         next_id: 1,
         suspend_after: Duration::from_secs(suspend_secs),
+        sleep_after: Duration::from_secs(sleep_secs),
+        pressure: false,
         sys: System::new().expect("init system info"),
         last_mem_poll: Instant::now() - Duration::from_secs(60),
         persist: !benchmark,
