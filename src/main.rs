@@ -1,8 +1,11 @@
-//! WRisp - a memory-frugal browser shell.
+﻿//! WRisp - a memory-frugal browser shell.
 //!
 //! Rust owns the window, tabs and memory policy. Rendering is delegated to the
 //! system WebView2 engine. Memory is saved in two stages: a hidden tab is first
 //! "napped" (trimmed and paused, state kept) and much later destroyed.
+
+// GUI app: do not open a console window when launched by double-click.
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod settings;
 #[cfg(windows)]
@@ -31,11 +34,20 @@ const SETTINGS_URL: &str = "wrisp://settings";
 
 // Same args for every webview (WebView2 requires a shared environment).
 #[cfg(windows)]
-const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
-    --enable-low-end-device-mode --renderer-process-limit=3 \
-    --disable-background-networking --disable-component-update --disable-sync \
-    --autoplay-policy=document-user-activation-required \
-    --js-flags=--max-old-space-size=768";
+fn browser_args() -> String {
+    let mut a = String::from(
+        "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
+         --renderer-process-limit=3 \
+         --disable-background-networking --disable-component-update --disable-sync \
+         --autoplay-policy=document-user-activation-required \
+         --js-flags=--max-old-space-size=768",
+    );
+    // Diagnostic switch: WRISP_LOWEND=1 turns Chromium's low-end device mode on.
+    if std::env::var_os("WRISP_LOWEND").is_some() {
+        a.push_str(" --enable-low-end-device-mode");
+    }
+    a
+}
 
 // Injected into every web page so shortcuts work while the page has focus.
 const HOTKEY_JS: &str = r#"
@@ -292,7 +304,7 @@ impl App {
         #[cfg(windows)]
         {
             use wry::WebViewBuilderExtWindows;
-            b = b.with_additional_browser_args(BROWSER_ARGS);
+            b = b.with_additional_browser_args(browser_args());
         }
         b = if internal {
             b.with_html(SETTINGS_HTML)
@@ -776,7 +788,7 @@ fn main() {
     #[cfg(windows)]
     {
         use wry::WebViewBuilderExtWindows;
-        chrome_builder = chrome_builder.with_additional_browser_args(BROWSER_ARGS);
+        chrome_builder = chrome_builder.with_additional_browser_args(browser_args());
     }
     let scale = window.scale_factor();
     let size = window.inner_size().to_logical::<f64>(scale);

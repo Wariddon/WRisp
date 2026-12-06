@@ -2,7 +2,7 @@
 
 # WRisp
 
-**v0.4.0** A memory-frugal browser shell written in Rust. WRisp owns the window, tabs and memory policy; page rendering is delegated to the system WebView2 engine (Windows).
+**v0.4.1** A memory-frugal browser shell written in Rust. WRisp owns the window, tabs and memory policy; page rendering is delegated to the system WebView2 engine (Windows).
 
 ## Why
 
@@ -10,7 +10,7 @@ Chrome uses a lot of RAM. WRisp keeps Chromium-class compatibility but manages m
 
 - **Two-stage tab sleep.** After 30 s hidden, a tab is *napped*: WebView2 trims its memory and pauses it, but the page and its state stay intact. After 10 minutes it is *destroyed* and reloaded from its URL when you return. Tabs playing audio are never slept. Under low free RAM both stages happen 4x sooner.
 - **Ad / tracker blocker.** Requests to a short list of well-known ad and tracking hosts are blocked. Toggle with the shield button (shows how many were blocked).
-- **Process / heap limits and flags.** Low-end device mode, renderer process limit, V8 heap cap, background networking off, no autoplay without interaction.
+- **Process / heap limits and flags.** Renderer process limit, V8 heap cap, background networking off, no autoplay without interaction.
 - **Live memory meter** in the toolbar.
 
 Tuning (environment variables): `WRISP_SLEEP_SECS` (default 30), `WRISP_SUSPEND_SECS` (default 600), `WRISP_ADBLOCK=0`.
