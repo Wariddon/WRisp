@@ -2,7 +2,7 @@
 
 # WRisp
 
-**v0.1.0** - first prototype. A memory-frugal browser shell written in Rust. WRisp owns the window, tabs and memory policy; page rendering is delegated to the system WebView2 engine (Windows).
+**v0.2.0** A memory-frugal browser shell written in Rust. WRisp owns the window, tabs and memory policy; page rendering is delegated to the system WebView2 engine (Windows).
 
 ## Why
 
@@ -22,11 +22,22 @@ Requires Rust and the WebView2 runtime (preinstalled on Windows 11).
 
 ## Shortcuts
 
-`Ctrl+T` new tab, `Ctrl+L` focus the address bar.
+| Key | Action |
+|---|---|
+| `Ctrl+T` | New tab |
+| `Ctrl+W` | Close tab |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous tab |
+| `Ctrl+L` | Focus the address bar |
+
+Shortcuts also work while a web page has focus. Links that open a new window (`target=_blank`, `window.open`) open as a new WRisp tab; only the foreground tab may do this (basic popup blocking).
+
+## Sessions
+
+Tabs are saved to `%APPDATA%\WRisp\session.json` and restored on the next launch. Only the active tab is loaded; the rest start suspended so a restart costs no extra memory.
 
 ## Roadmap
 
 - Measure RAM against Chrome on the same page set
 - Chrome extension loading (unpacked, via WebView2)
 - Built-in content blocker
-- Persist tabs between sessions, bookmarks, history
+- Bookmarks, history, downloads panel, find in page

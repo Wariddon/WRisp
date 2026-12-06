@@ -5,16 +5,17 @@
 //! that has been idle for a while has its webview destroyed (freeing its renderer
 //! memory) and is recreated from its last URL when you come back to it.
 
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sysinfo::{Pid, ProcessesToUpdate, System};
 use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::window::{Window, WindowBuilder};
 use wry::dpi::{LogicalPosition, LogicalSize as WLogicalSize};
-use wry::{Rect, WebView, WebViewBuilder};
+use wry::{NewWindowResponse, Rect, WebView, WebViewBuilder};
 
 const CHROME_HEIGHT: f64 = 76.0;
 const UI_HTML: &str = include_str!("ui.html");
@@ -27,24 +28,65 @@ const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreen
     --renderer-process-limit=4 --disable-background-networking \
     --js-flags=--max-old-space-size=768";
 
+// Injected into every page so shortcuts work while a web page has focus.
+const HOTKEY_JS: &str = r#"
+(function () {
+  if (window.top !== window) return;
+  window.addEventListener('keydown', function (e) {
+    if (!e.ctrlKey || e.altKey || e.metaKey) return;
+    var k = e.key.toLowerCase(), m = null;
+    if (k === 't' && !e.shiftKey) m = 'new';
+    else if (k === 'w' && !e.shiftKey) m = 'closeactive';
+    else if (k === 'l' && !e.shiftKey) m = 'focusurl';
+    else if (e.key === 'Tab') m = e.shiftKey ? 'prev' : 'next';
+    if (m) { e.preventDefault(); window.ipc.postMessage(JSON.stringify({ t: m })); }
+  }, true);
+})();
+"#;
+
 #[derive(Debug)]
 enum UserEvent {
+    /// Raw message from the browser chrome (toolbar) webview.
     Ui(String),
+    /// Shortcut message from a web page: (sending tab id, message).
+    Hot(u32, UiMsg),
+    /// A page asked for a new window: (sending tab id, url).
+    OpenTab(u32, String),
     Navigated(u32, String),
     Title(u32, String),
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(tag = "t", rename_all = "lowercase")]
 enum UiMsg {
     Ready,
     New,
     Switch { id: u32 },
     Close { id: u32 },
+    CloseActive,
+    Next,
+    Prev,
+    FocusUrl,
     Go { url: String },
     Back,
     Fwd,
     Reload,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SavedTab {
+    url: String,
+    title: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Session {
+    tabs: Vec<SavedTab>,
+    active: usize,
+}
+
+fn session_path() -> Option<PathBuf> {
+    std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("WRisp").join("session.json"))
 }
 
 struct Tab {
@@ -65,6 +107,9 @@ struct App {
     suspend_after: Duration,
     sys: System,
     last_mem_poll: Instant,
+    persist: bool,
+    last_save: Instant,
+    last_saved_json: String,
 }
 
 fn normalize_input(input: &str) -> String {
@@ -110,8 +155,24 @@ impl App {
     fn build_view(&self, id: u32, url: &str) -> Option<WebView> {
         let nav_proxy = self.proxy.clone();
         let title_proxy = self.proxy.clone();
+        let ipc_proxy = self.proxy.clone();
+        let win_proxy = self.proxy.clone();
         let mut b = WebViewBuilder::new()
             .with_bounds(self.content_bounds())
+            .with_initialization_script(HOTKEY_JS)
+            // Pages may only send a small set of shortcut messages; navigation and
+            // tab-switching by id are reserved for the browser chrome.
+            .with_ipc_handler(move |req| {
+                if let Ok(m) = serde_json::from_str::<UiMsg>(req.body()) {
+                    if matches!(m, UiMsg::New | UiMsg::CloseActive | UiMsg::Next | UiMsg::Prev | UiMsg::FocusUrl) {
+                        let _ = ipc_proxy.send_event(UserEvent::Hot(id, m));
+                    }
+                }
+            })
+            .with_new_window_req_handler(move |u, _features| {
+                let _ = win_proxy.send_event(UserEvent::OpenTab(id, u));
+                NewWindowResponse::Deny
+            })
             .with_navigation_handler(move |u| {
                 let _ = nav_proxy.send_event(UserEvent::Navigated(id, u));
                 true
@@ -133,6 +194,11 @@ impl App {
         self.next_id += 1;
         self.tabs.push(Tab { id, url: url.to_string(), title: String::new(), view: None, last_active: Instant::now() });
         self.activate(id);
+    }
+
+    fn focus_url(&self) {
+        let _ = self.chrome.focus();
+        let _ = self.chrome.evaluate_script("document.getElementById('url').focus()");
     }
 
     fn activate(&mut self, id: u32) {
@@ -158,6 +224,17 @@ impl App {
         }
         self.tabs[idx].last_active = Instant::now();
         self.push_state();
+    }
+
+    fn cycle_tab(&mut self, delta: isize) {
+        let n = self.tabs.len() as isize;
+        if n < 2 {
+            return;
+        }
+        let cur = self.tabs.iter().position(|t| t.id == self.active).unwrap_or(0) as isize;
+        let next = (cur + delta).rem_euclid(n) as usize;
+        let id = self.tabs[next].id;
+        self.activate(id);
     }
 
     fn close_tab(&mut self, id: u32) {
@@ -205,6 +282,55 @@ impl App {
         let _ = self.chrome.evaluate_script(&format!("window.setState({state})"));
     }
 
+    // ---- session persistence ----
+
+    fn snapshot(&self) -> Session {
+        let active = self.tabs.iter().position(|t| t.id == self.active).unwrap_or(0);
+        Session {
+            tabs: self.tabs.iter().map(|t| SavedTab { url: t.url.clone(), title: t.title.clone() }).collect(),
+            active,
+        }
+    }
+
+    fn save_session(&mut self, force: bool) {
+        if !self.persist || (!force && self.last_save.elapsed() < Duration::from_secs(3)) {
+            return;
+        }
+        self.last_save = Instant::now();
+        let Ok(json) = serde_json::to_string(&self.snapshot()) else { return };
+        if json == self.last_saved_json {
+            return;
+        }
+        if let Some(path) = session_path() {
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            if std::fs::write(&path, &json).is_ok() {
+                self.last_saved_json = json;
+            }
+        }
+    }
+
+    /// Restore saved tabs. Only the active tab gets a live webview; the rest are
+    /// created suspended so a restart does not cost memory.
+    fn restore_session(&mut self) -> bool {
+        let Some(path) = session_path() else { return false };
+        let Ok(text) = std::fs::read_to_string(path) else { return false };
+        let Ok(sess) = serde_json::from_str::<Session>(&text) else { return false };
+        if sess.tabs.is_empty() {
+            return false;
+        }
+        for st in &sess.tabs {
+            let id = self.next_id;
+            self.next_id += 1;
+            self.tabs.push(Tab { id, url: st.url.clone(), title: st.title.clone(), view: None, last_active: Instant::now() });
+        }
+        let active_idx = sess.active.min(self.tabs.len() - 1);
+        let active_id = self.tabs[active_idx].id;
+        self.activate(active_id);
+        true
+    }
+
     fn poll_memory(&mut self) {
         if self.last_mem_poll.elapsed() < Duration::from_secs(3) {
             return;
@@ -233,12 +359,24 @@ impl App {
     }
 
     fn handle_ui(&mut self, raw: &str) {
-        let Ok(msg) = serde_json::from_str::<UiMsg>(raw) else { return };
+        if let Ok(msg) = serde_json::from_str::<UiMsg>(raw) {
+            self.handle_msg(msg);
+        }
+    }
+
+    fn handle_msg(&mut self, msg: UiMsg) {
         match msg {
             UiMsg::Ready => self.push_state(),
-            UiMsg::New => self.new_tab(""),
+            UiMsg::New => {
+                self.new_tab("");
+                self.focus_url();
+            }
             UiMsg::Switch { id } => self.activate(id),
             UiMsg::Close { id } => self.close_tab(id),
+            UiMsg::CloseActive => self.close_tab(self.active),
+            UiMsg::Next => self.cycle_tab(1),
+            UiMsg::Prev => self.cycle_tab(-1),
+            UiMsg::FocusUrl => self.focus_url(),
             UiMsg::Go { url } => {
                 let url = normalize_input(&url);
                 if url.is_empty() {
@@ -331,6 +469,11 @@ fn main() {
         .build_as_child(&window)
         .expect("create chrome webview");
 
+    // WRISP_OPEN="url1;url2" opens those tabs at startup and skips session
+    // save/restore (used for benchmarking).
+    let open_list = std::env::var("WRISP_OPEN").unwrap_or_default();
+    let benchmark = !open_list.trim().is_empty();
+
     let mut app = App {
         window,
         proxy,
@@ -341,23 +484,38 @@ fn main() {
         suspend_after: Duration::from_secs(suspend_secs),
         sys: System::new().expect("init system info"),
         last_mem_poll: Instant::now() - Duration::from_secs(60),
+        persist: !benchmark,
+        last_save: Instant::now(),
+        last_saved_json: String::new(),
     };
-    // WRISP_OPEN="url1;url2" opens those tabs at startup (used for benchmarking).
-    match std::env::var("WRISP_OPEN") {
-        Ok(list) if !list.trim().is_empty() => {
-            for u in list.split(';').map(str::trim).filter(|u| !u.is_empty()) {
-                app.new_tab(u);
-            }
+    if benchmark {
+        for u in open_list.split(';').map(str::trim).filter(|u| !u.is_empty()) {
+            app.new_tab(u);
         }
-        _ => app.new_tab(""),
+    } else if !app.restore_session() {
+        app.new_tab("");
     }
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_secs(1));
         match event {
-            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => *control_flow = ControlFlow::Exit,
+            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
+                app.save_session(true);
+                *control_flow = ControlFlow::Exit;
+            }
             Event::WindowEvent { event: WindowEvent::Resized(_), .. } => app.resize(),
             Event::UserEvent(UserEvent::Ui(raw)) => app.handle_ui(&raw),
+            // Only the foreground tab may drive shortcuts or open new tabs.
+            Event::UserEvent(UserEvent::Hot(id, msg)) => {
+                if id == app.active {
+                    app.handle_msg(msg);
+                }
+            }
+            Event::UserEvent(UserEvent::OpenTab(id, url)) => {
+                if id == app.active && (url.starts_with("http://") || url.starts_with("https://")) {
+                    app.new_tab(&url);
+                }
+            }
             Event::UserEvent(UserEvent::Navigated(id, url)) => {
                 if let Some(t) = app.tabs.iter_mut().find(|t| t.id == id) {
                     if !url.starts_with("data:") && !url.starts_with("about:") {
@@ -375,6 +533,7 @@ fn main() {
             Event::MainEventsCleared => {
                 app.suspend_idle_tabs();
                 app.poll_memory();
+                app.save_session(false);
             }
             _ => {}
         }

@@ -67,8 +67,12 @@
   document.getElementById('fwd').onclick = () => post({ t: 'fwd' });
   document.getElementById('reload').onclick = () => post({ t: 'reload' });
   document.addEventListener('keydown', (e) => {
-    if (e.ctrlKey && e.key === 't') { e.preventDefault(); post({ t: 'new' }); }
-    if (e.ctrlKey && e.key === 'l') { e.preventDefault(); urlEl.focus(); }
+    if (!e.ctrlKey || e.altKey || e.metaKey) return;
+    const k = e.key.toLowerCase();
+    if (k === 't' && !e.shiftKey) { e.preventDefault(); post({ t: 'new' }); }
+    else if (k === 'w' && !e.shiftKey) { e.preventDefault(); post({ t: 'closeactive' }); }
+    else if (k === 'l' && !e.shiftKey) { e.preventDefault(); urlEl.focus(); }
+    else if (e.key === 'Tab') { e.preventDefault(); post({ t: e.shiftKey ? 'prev' : 'next' }); }
   });
   post({ t: 'ready' });
 </script>
