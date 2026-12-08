@@ -91,3 +91,6 @@ Fetch the Microsoft libraries with [xwin](https://github.com/Jake-Shadle/xwin) (
 ```powershell
 $d = "<dir>"; $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = "rust-lld"; $env:LIB = "$d\crt\lib\x86_64;$d\sdk\lib\um\x86_64;$d\sdk\lib\ucrt\x86_64"; cargo build --release
 ```
+
+## Menu (v0.8.0)
+The toolbar's three-dot button opens a native menu: new tab, History (8 recent), Bookmarks (20 newest), Downloads (`Ctrl+J`), Delete browsing data (`Ctrl+Shift+Del`, history page, including cookies and cache), Settings and extensions. Native popup, so it costs no memory until opened.

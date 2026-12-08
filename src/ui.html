@@ -63,9 +63,7 @@
     </div>
     <button id="shield" title="Ad and tracker blocker (click to toggle)">&#128737; 0</button>
     <span id="mem" title="Memory used by WRisp (all processes)"></span>
-    <button id="bookmarks" title="Bookmarks (Ctrl+Shift+O)">&#128278;</button>
-    <button id="history" title="History (Ctrl+H)">&#128337;</button>
-    <button id="settings" title="Settings (Ctrl+,)">&#9881;</button>
+    <button id="menu" title="History, bookmarks, downloads, settings">&#8942;</button>
   </div>
   <div id="sugg"></div>
 <script>
@@ -162,13 +160,11 @@
   window.addEventListener('blur', closeSugg);
   urlEl.addEventListener('focus', () => urlEl.select());
   document.getElementById('star').onclick = () => post({ t: 'togglebookmark' });
-  document.getElementById('bookmarks').onclick = () => post({ t: 'openbookmarks' });
-  document.getElementById('history').onclick = () => post({ t: 'openhistory' });
+  document.getElementById('menu').onclick = () => post({ t: 'menu' });
   document.getElementById('back').onclick = () => post({ t: 'back' });
   document.getElementById('fwd').onclick = () => post({ t: 'fwd' });
   document.getElementById('reload').onclick = () => post({ t: 'reload' });
   document.getElementById('shield').onclick = () => post({ t: 'adblock' });
-  document.getElementById('settings').onclick = () => post({ t: 'opensettings' });
   document.addEventListener('keydown', (e) => {
     if (e.key === 'F12') { e.preventDefault(); post({ t: 'devtools' }); return; }
     if (!e.ctrlKey || e.altKey || e.metaKey) return;
@@ -180,6 +176,8 @@
     else if (e.key === ',') { e.preventDefault(); post({ t: 'opensettings' }); }
     else if (k === 'h' && !e.shiftKey) { e.preventDefault(); post({ t: 'openhistory' }); }
     else if (k === 'o' && e.shiftKey) { e.preventDefault(); post({ t: 'openbookmarks' }); }
+    else if (k === 'j' && !e.shiftKey) { e.preventDefault(); post({ t: 'opendownloads' }); }
+    else if (e.shiftKey && e.key === 'Delete') { e.preventDefault(); post({ t: 'deletedata' }); }
     else if (k === 'd' && !e.shiftKey) { e.preventDefault(); post({ t: 'togglebookmark' }); }
     else if (e.key === 'Tab') { e.preventDefault(); post({ t: e.shiftKey ? 'prev' : 'next' }); }
   });

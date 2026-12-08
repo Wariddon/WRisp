@@ -220,3 +220,64 @@ pub fn reconcile_extensions(view: &WebView, keep: Vec<String>) {
         ext_log(format!("get -> {r:?}"));
     }
 }
+
+pub enum Entry {
+    Item(String, usize),
+    Separator,
+    Sub(String, Vec<Entry>),
+}
+
+/// Show a native popup menu at the mouse pointer; returns the chosen item id.
+pub fn popup_menu(hwnd: isize, entries: &[Entry]) -> Option<usize> {
+    use windows::Win32::Foundation::{HWND, POINT};
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    unsafe fn build(entries: &[Entry]) -> windows::core::Result<HMENU> {
+        unsafe {
+            let menu = CreatePopupMenu()?;
+            for e in entries {
+                match e {
+                    Entry::Item(text, id) => AppendMenuW(menu, MF_STRING, *id, &HSTRING::from(text.as_str()))?,
+                    Entry::Separator => AppendMenuW(menu, MF_SEPARATOR, 0, None)?,
+                    Entry::Sub(text, children) => {
+                        let sub = build(children)?;
+                        AppendMenuW(menu, MF_POPUP, sub.0 as usize, &HSTRING::from(text.as_str()))?
+                    }
+                }
+            }
+            Ok(menu)
+        }
+    }
+    unsafe {
+        let menu = build(entries).ok()?;
+        let hwnd = HWND(hwnd as *mut _);
+        let mut at = POINT::default();
+        let _ = GetCursorPos(&mut at);
+        let _ = SetForegroundWindow(hwnd);
+        let chosen = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTALIGN | TPM_TOPALIGN, at.x, at.y, None, hwnd, None);
+        // Destroys the submenus too.
+        let _ = DestroyMenu(menu);
+        (chosen.0 > 0).then_some(chosen.0 as usize)
+    }
+}
+
+/// WebView2's own downloads panel.
+pub fn open_downloads(view: &WebView) {
+    unsafe {
+        if let Ok(w9) = view.webview().cast::<ICoreWebView2_9>() {
+            let _ = w9.OpenDefaultDownloadDialog();
+        }
+    }
+}
+
+/// Remove cookies, cache and site storage of the whole profile (signs out of sites).
+pub fn clear_web_data(view: &WebView) {
+    use webview2_com::ClearBrowsingDataCompletedHandler;
+    unsafe {
+        let Ok(w13) = view.webview().cast::<ICoreWebView2_13>() else { return };
+        let Ok(profile) = w13.Profile() else { return };
+        let Ok(profile2) = profile.cast::<ICoreWebView2Profile2>() else { return };
+        let kinds = COREWEBVIEW2_BROWSING_DATA_KINDS_ALL_SITE | COREWEBVIEW2_BROWSING_DATA_KINDS_DISK_CACHE;
+        let done = ClearBrowsingDataCompletedHandler::create(Box::new(|_| Ok(())));
+        let _ = profile2.ClearBrowsingData(kinds, &done);
+    }
+}

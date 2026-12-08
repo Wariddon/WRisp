@@ -34,6 +34,7 @@
     <button id="c-hour" class="danger">Clear last hour</button>
     <button id="c-day" class="danger">Clear 24 hours</button>
     <button id="c-all" class="danger">Clear all</button>
+    <button id="c-web" class="danger" title="Signs you out of websites">Clear cookies &amp; cache</button>
   </div>
   <div id="list"></div>
 </main>
@@ -67,6 +68,7 @@
   const clear = (range, msg) => { if (confirm(msg)) { post({ t: 'historyclear', range }); setTimeout(query, 120); } };
   $('c-hour').onclick = () => clear('hour', 'Remove history from the last hour?');
   $('c-day').onclick = () => clear('day', 'Remove history from the last 24 hours?');
+  $('c-web').onclick = () => { if (confirm('Delete cookies, cache and site data? You will be signed out of websites.')) post({ t: 'clearwebdata' }); };
   $('c-all').onclick = () => clear('all', 'Remove ALL browsing history? This cannot be undone.');
   query();
 </script>

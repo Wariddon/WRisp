@@ -116,6 +116,8 @@ const HOTKEY_JS: &str = r#"
       else if (k === 'h' && !e.shiftKey) m = 'openhistory';
       else if (k === 'o' && e.shiftKey) m = 'openbookmarks';
       else if (k === 'd' && !e.shiftKey) m = 'togglebookmark';
+      else if (k === 'j' && !e.shiftKey) m = 'opendownloads';
+      else if (e.shiftKey && e.key === 'Delete') m = 'deletedata';
       else if (e.key === 'Tab') m = e.shiftKey ? 'prev' : 'next';
     }
     if (m) { e.preventDefault(); window.ipc.postMessage(JSON.stringify({ t: m })); }
@@ -179,6 +181,10 @@ enum UiMsg {
     ExtRemove { id: String },
     SettingsSet { settings: Settings },
     OpenHistory,
+    Menu,
+    OpenDownloads,
+    DeleteData,
+    ClearWebData,
     OpenBookmarks,
     ToggleBookmark,
     Suggest { q: String },
@@ -362,10 +368,11 @@ impl App {
                     let ok = match &m {
                         UiMsg::New | UiMsg::CloseActive | UiMsg::Next | UiMsg::Prev | UiMsg::FocusUrl
                         | UiMsg::Devtools | UiMsg::OpenSettings | UiMsg::OpenHistory | UiMsg::OpenBookmarks
-                        | UiMsg::ToggleBookmark => true,
+                        | UiMsg::ToggleBookmark | UiMsg::OpenDownloads | UiMsg::DeleteData => true,
                         UiMsg::SettingsGet | UiMsg::SettingsSet { .. } | UiMsg::ExtScan | UiMsg::ExtList | UiMsg::ExtImport { .. }
                         | UiMsg::ExtToggle { .. } | UiMsg::ExtRemove { .. } => page == Some(Page::Settings),
-                        UiMsg::HistoryQuery { .. } | UiMsg::HistoryDelete { .. } | UiMsg::HistoryClear { .. } => {
+                        UiMsg::HistoryQuery { .. } | UiMsg::HistoryDelete { .. } | UiMsg::HistoryClear { .. }
+                        | UiMsg::ClearWebData => {
                             page == Some(Page::History)
                         }
                         UiMsg::BookmarksGet | UiMsg::BookmarkRemove { .. } | UiMsg::BookmarkImport => {
@@ -425,6 +432,77 @@ impl App {
         self.next_id += 1;
         self.tabs.push(Tab::new(id, url, ""));
         self.activate(id);
+    }
+
+    /// The "three dots" menu. A native popup: it costs nothing until opened.
+    fn show_menu(&mut self) {
+        #[cfg(windows)]
+        {
+            use tao::platform::windows::WindowExtWindows;
+            use winhooks::Entry;
+            fn label(s: &str) -> String {
+                let mut t: String = s.chars().take(48).collect();
+                if s.chars().count() > 48 {
+                    t.push('\u{2026}');
+                }
+                t.replace('&', "&&").replace('\t', " ")
+            }
+            // Each clickable row gets an id: its index in `actions` plus one.
+            let mut actions: Vec<UiMsg> = Vec::new();
+            let mut item = |text: String, m: UiMsg| {
+                actions.push(m);
+                Entry::Item(text, actions.len())
+            };
+            let new_tab = item("New tab\tCtrl+T".into(), UiMsg::New);
+
+            let mut history = vec![item("Show all history\tCtrl+H".into(), UiMsg::OpenHistory)];
+            let mut seen: Vec<String> = Vec::new();
+            for v in store::recent_visits("", 40) {
+                if seen.len() >= 8 {
+                    break;
+                }
+                if !seen.contains(&v.u) {
+                    if seen.is_empty() {
+                        history.push(Entry::Separator);
+                    }
+                    let text = label(if v.t.is_empty() { &v.u } else { &v.t });
+                    history.push(item(text, UiMsg::OpenUrl { url: v.u.clone() }));
+                    seen.push(v.u);
+                }
+            }
+
+            let mut marks = vec![
+                item("Bookmark this page\tCtrl+D".into(), UiMsg::ToggleBookmark),
+                item("Manage bookmarks\tCtrl+Shift+O".into(), UiMsg::OpenBookmarks),
+            ];
+            if !self.bookmarks.is_empty() {
+                marks.push(Entry::Separator);
+            }
+            for b in self.bookmarks.iter().rev().take(20) {
+                let text = label(if b.title.is_empty() { &b.url } else { &b.title });
+                marks.push(item(text, UiMsg::OpenUrl { url: b.url.clone() }));
+            }
+
+            let downloads = item("Downloads\tCtrl+J".into(), UiMsg::OpenDownloads);
+            let delete = item("Delete browsing data\tCtrl+Shift+Del".into(), UiMsg::DeleteData);
+            let settings = item("Settings and extensions\tCtrl+,".into(), UiMsg::OpenSettings);
+            let menu = [
+                new_tab,
+                Entry::Separator,
+                Entry::Sub("History".into(), history),
+                Entry::Sub("Bookmarks".into(), marks),
+                downloads,
+                delete,
+                Entry::Separator,
+                settings,
+            ];
+            if let Some(id) = winhooks::popup_menu(self.window.hwnd() as isize, &menu) {
+                if id >= 1 && id <= actions.len() {
+                    let m = actions.swap_remove(id - 1);
+                    self.handle_msg(m);
+                }
+            }
+        }
     }
 
     fn open_page(&mut self, p: Page) {
@@ -895,6 +973,18 @@ impl App {
             UiMsg::FocusUrl => self.focus_url(),
             UiMsg::OpenSettings => self.open_page(Page::Settings),
             UiMsg::OpenHistory => self.open_page(Page::History),
+            UiMsg::Menu => self.show_menu(),
+            UiMsg::OpenDownloads => {
+                #[cfg(windows)]
+                if let Some(v) = self.active_view() {
+                    winhooks::open_downloads(v);
+                }
+            }
+            UiMsg::DeleteData => self.open_page(Page::History),
+            UiMsg::ClearWebData => {
+                #[cfg(windows)]
+                winhooks::clear_web_data(&self.chrome);
+            }
             UiMsg::OpenBookmarks => self.open_page(Page::Bookmarks),
             UiMsg::ToggleBookmark => self.toggle_bookmark(),
             UiMsg::Suggest { q } => self.suggest(&q),
