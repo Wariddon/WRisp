@@ -10,6 +10,7 @@
 mod settings;
 mod ext;
 mod register;
+mod theme;
 mod store;
 #[cfg(windows)]
 mod winhooks;
@@ -450,9 +451,9 @@ impl App {
             b = b.with_browser_extensions_enabled(true);
         }
         b = if let Some(p) = page {
-            b.with_html(page_html(p))
+            b.with_html(theme::apply(page_html(p), self.settings.light()))
         } else if url.is_empty() {
-            b.with_html(START_HTML)
+            b.with_html(theme::apply(&START_HTML.replace("{{VERSION}}", env!("CARGO_PKG_VERSION")), self.settings.light()))
         } else {
             b.with_url(url)
         };
@@ -955,14 +956,35 @@ impl App {
 
     fn apply_settings(&mut self, mut s: Settings) {
         s.sanitize();
+        let themed = s.theme != self.settings.theme;
         self.settings = s;
         #[cfg(windows)]
         winhooks::ADBLOCK.store(self.settings.adblock, std::sync::atomic::Ordering::Relaxed);
         #[cfg(windows)]
         winhooks::set_allowed(self.settings.allow_ads.clone());
         settings::save(&self.settings);
+        if themed {
+            self.apply_theme();
+        }
         self.last_mem_poll = Instant::now() - Duration::from_secs(60);
         self.push_settings_page();
+    }
+
+    /// Repaint everything WRisp draws itself; web pages follow the colour scheme.
+    fn apply_theme(&mut self) {
+        let light = self.settings.light();
+        let _ = self.chrome.set_background_color(theme::background(light));
+        let _ = self.chrome.load_html(&theme::apply(UI_HTML, light));
+        #[cfg(windows)]
+        winhooks::set_color_scheme(&self.chrome, light);
+        // Built-in pages and the start page are rebuilt with the new colours.
+        for t in self.tabs.iter_mut() {
+            if t.url.is_empty() || page_of(&t.url).is_some() {
+                t.view = None;
+                t.nap = false;
+            }
+        }
+        self.activate(self.active);
     }
 
     // ---- session persistence ----
@@ -1331,9 +1353,9 @@ fn main() {
     let ipc_proxy = proxy.clone();
     #[allow(unused_mut)]
     let mut chrome_builder = WebViewBuilder::new()
-        .with_html(UI_HTML)
+        .with_html(theme::apply(UI_HTML, settings.light()))
         .with_devtools(false)
-        .with_background_color((27, 29, 35, 255))
+        .with_background_color(theme::background(settings.light()))
         .with_ipc_handler(move |req| {
             let _ = ipc_proxy.send_event(UserEvent::Ui(req.body().to_string()));
         });
@@ -1360,6 +1382,8 @@ fn main() {
         })
         .build_as_child(&window)
         .expect("create chrome webview");
+    #[cfg(windows)]
+    winhooks::set_color_scheme(&chrome, settings.light());
     #[cfg(windows)]
     winhooks::reconcile_extensions(&chrome, ext::installed().into_iter().filter(|e| e.enabled).map(|e| e.id).collect());
 

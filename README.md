@@ -106,3 +106,6 @@ The three-dot menu has an Extensions submenu that opens an extension's popup (or
 
 ## v0.9.2
 Zooming shows the percentage in the address bar; click it to go back to 100%.
+
+## v0.10.0
+Settings > Appearance: dark or light theme (applies at once; websites that support it follow). The start page shows the author credit and version.

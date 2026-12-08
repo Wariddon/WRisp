@@ -38,6 +38,11 @@
   <div class="sub">Changes apply immediately and are saved automatically.</div>
 
   <section>
+    <h2>Appearance</h2>
+    <div class="row"><div class="t">Theme<small>Websites that support it follow this too.</small></div><select id="theme"><option value="dark">Dark</option><option value="light">Light</option></select></div>
+  </section>
+
+  <section>
     <h2>Memory</h2>
     <div class="row"><div class="t">Nap hidden tabs after (seconds)<small>Trim and pause a background tab. The page and its state are kept.</small></div><input type="number" id="sleep_secs" min="5" max="3600"></div>
     <div class="row"><div class="t">Destroy napped tabs after (minutes)<small>Frees the rest of the memory but the page reloads from its URL when you return.</small></div><input type="number" id="destroy_mins" min="1" max="240"></div>
@@ -90,7 +95,7 @@
 <script>
   const post = (o) => window.ipc.postMessage(JSON.stringify(o));
   let S = null;
-  const ids = ['sleep_secs', 'destroy_mins', 'pressure_aware', 'adblock', 'search_engine', 'devtools', 'restore_session', 'block_autoplay', 'max_awake'];
+  const ids = ['sleep_secs', 'destroy_mins', 'pressure_aware', 'adblock', 'search_engine', 'devtools', 'restore_session', 'block_autoplay', 'max_awake', 'theme'];
   const el = (id) => document.getElementById(id);
 
   window.setSettings = (s) => {

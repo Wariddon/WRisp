@@ -396,3 +396,13 @@ pub fn zoom_percent(view: &WebView) -> Option<u32> {
     unsafe { view.controller().ZoomFactor(&mut factor).ok()? };
     Some((factor * 100.0).round() as u32)
 }
+
+/// Tell the whole profile (all tabs) whether pages should prefer light or dark.
+pub fn set_color_scheme(view: &WebView, light: bool) {
+    unsafe {
+        let Ok(w13) = view.webview().cast::<ICoreWebView2_13>() else { return };
+        let Ok(profile) = w13.Profile() else { return };
+        let scheme = if light { COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT } else { COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK };
+        let _ = profile.SetPreferredColorScheme(scheme);
+    }
+}

@@ -25,6 +25,8 @@ pub struct Settings {
     pub max_awake: u64,
     /// Sites (host names) where the ad blocker is switched off.
     pub allow_ads: Vec<String>,
+    /// dark | light
+    pub theme: String,
 }
 
 impl Default for Settings {
@@ -40,6 +42,7 @@ impl Default for Settings {
             block_autoplay: true,
             max_awake: 3,
             allow_ads: Vec::new(),
+            theme: "dark".into(),
         }
     }
 }
@@ -49,9 +52,16 @@ impl Settings {
         self.sleep_secs = self.sleep_secs.clamp(5, 3600);
         self.destroy_mins = self.destroy_mins.clamp(1, 240);
         self.max_awake = self.max_awake.clamp(1, 20);
+        if self.theme != "light" {
+            self.theme = "dark".into();
+        }
         if !matches!(self.search_engine.as_str(), "duckduckgo" | "google" | "bing" | "brave") {
             self.search_engine = "duckduckgo".into();
         }
+    }
+
+    pub fn light(&self) -> bool {
+        self.theme == "light"
     }
 
     pub fn search_url(&self, encoded_query: &str) -> String {
