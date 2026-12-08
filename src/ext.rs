@@ -165,6 +165,23 @@ pub fn installed() -> Vec<ExtInfo> {
     out
 }
 
+/// (name, address) of the window each enabled extension offers: its popup,
+/// or else its options page.
+pub fn pages() -> Vec<(String, String)> {
+    let Some(dir) = active_dir() else { return Vec::new() };
+    let mut out = Vec::new();
+    for e in installed().into_iter().filter(|e| e.enabled) {
+        let Some(m) = read_json(&dir.join(&e.id).join("manifest.json")) else { continue };
+        let page = ["/action/default_popup", "/browser_action/default_popup", "/options_ui/page", "/options_page"]
+            .iter()
+            .find_map(|p| m.pointer(p).and_then(|v| v.as_str()).filter(|s| !s.is_empty()));
+        if let Some(page) = page {
+            out.push((e.name, format!("chrome-extension://{}/{}", e.id, page.trim_start_matches('/'))));
+        }
+    }
+    out
+}
+
 fn copy_dir(src: &Path, dst: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dst)?;
     for e in std::fs::read_dir(src)? {

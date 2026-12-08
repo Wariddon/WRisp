@@ -178,6 +178,8 @@ enum UiMsg {
     Reopen,
     NewPrivate,
     RegisterBrowser,
+    /// Only sent by the menu: no page is allowed to post it.
+    OpenExtension { url: String },
     Devtools,
     OpenSettings,
     SettingsGet,
@@ -544,9 +546,16 @@ impl App {
                 marks.push(item(text, UiMsg::OpenUrl { url: b.url.clone() }));
             }
 
+            let mut extensions = vec![item("Manage extensions".into(), UiMsg::OpenSettings)];
+            for (i, (name, url)) in ext::pages().into_iter().enumerate() {
+                if i == 0 {
+                    extensions.push(Entry::Separator);
+                }
+                extensions.push(item(label(&name), UiMsg::OpenExtension { url }));
+            }
             let downloads = item("Downloads\tCtrl+J".into(), UiMsg::OpenDownloads);
             let delete = item("Delete browsing data\tCtrl+Shift+Del".into(), UiMsg::DeleteData);
-            let settings = item("Settings and extensions\tCtrl+,".into(), UiMsg::OpenSettings);
+            let settings = item("Settings\tCtrl+,".into(), UiMsg::OpenSettings);
             let menu = [
                 new_tab,
                 private,
@@ -554,6 +563,7 @@ impl App {
                 Entry::Separator,
                 Entry::Sub("History".into(), history),
                 Entry::Sub("Bookmarks".into(), marks),
+                Entry::Sub("Extensions".into(), extensions),
                 downloads,
                 delete,
                 Entry::Separator,
@@ -1081,6 +1091,11 @@ impl App {
             UiMsg::NewPrivate => {
                 self.new_private_tab("");
                 self.focus_url();
+            }
+            UiMsg::OpenExtension { url } => {
+                if url.starts_with("chrome-extension://") {
+                    self.new_tab(&url);
+                }
             }
             UiMsg::RegisterBrowser => register::register_and_open_settings(),
             UiMsg::Menu => self.show_menu(),

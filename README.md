@@ -100,3 +100,6 @@ The toolbar's three-dot button opens a native menu: new tab, History (8 recent),
 - The shield button now allows or blocks ads for the current site only (the global switch stays in Settings). Blocklist grown to about 80 hosts.
 - New setting "Tabs kept fully awake" (default 3): older tabs are napped at once.
 - One window per user: opening a link while WRisp runs adds a tab to it. Settings > Default browser registers WRisp for the current user (HKCU) and opens Windows "Default apps".
+
+## v0.9.1
+The three-dot menu has an Extensions submenu that opens an extension's popup (or options page) as a tab. Popups that act on the current page do not work this way, and there are still no toolbar icons for extensions.
