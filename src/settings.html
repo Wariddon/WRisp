@@ -41,6 +41,7 @@
     <h2>Memory</h2>
     <div class="row"><div class="t">Nap hidden tabs after (seconds)<small>Trim and pause a background tab. The page and its state are kept.</small></div><input type="number" id="sleep_secs" min="5" max="3600"></div>
     <div class="row"><div class="t">Destroy napped tabs after (minutes)<small>Frees the rest of the memory but the page reloads from its URL when you return.</small></div><input type="number" id="destroy_mins" min="1" max="240"></div>
+    <div class="row"><div class="t">Tabs kept fully awake<small>Including the one you are looking at. Others are napped right away.</small></div><input type="number" id="max_awake" min="1" max="20"></div>
     <div class="row"><div class="t">React to low free RAM<small>When the machine is short on RAM, both stages happen 4x sooner.</small></div><input type="checkbox" id="pressure_aware"></div>
   </section>
 
@@ -70,6 +71,11 @@
   </section>
 
   <section>
+    <h2>Default browser</h2>
+    <div class="row"><div class="t">Use WRisp to open links<small>Registers WRisp for your Windows user, then opens Windows "Default apps" where you choose it. Do this again if you move wrisp.exe.</small></div><button id="register">Register and choose</button></div>
+  </section>
+
+  <section>
     <h2>Developer</h2>
     <div class="row"><div class="t">Enable DevTools<small>F12 or Ctrl+Shift+I opens DevTools for the current tab. It uses extra memory only while it is open.</small></div><input type="checkbox" id="devtools"></div>
   </section>
@@ -84,7 +90,7 @@
 <script>
   const post = (o) => window.ipc.postMessage(JSON.stringify(o));
   let S = null;
-  const ids = ['sleep_secs', 'destroy_mins', 'pressure_aware', 'adblock', 'search_engine', 'devtools', 'restore_session', 'block_autoplay'];
+  const ids = ['sleep_secs', 'destroy_mins', 'pressure_aware', 'adblock', 'search_engine', 'devtools', 'restore_session', 'block_autoplay', 'max_awake'];
   const el = (id) => document.getElementById(id);
 
   window.setSettings = (s) => {
@@ -144,6 +150,7 @@
     for (const c of el('ext-list').querySelectorAll('input[data-id]')) c.onchange = () => { post({ t: 'exttoggle', id: c.dataset.id, enabled: c.checked }); restart(); };
     for (const b of el('ext-list').querySelectorAll('button[data-rm]')) b.onclick = () => { post({ t: 'extremove', id: b.dataset.rm }); restart(); };
   };
+  el('register').onclick = () => post({ t: 'registerbrowser' });
   el('ext-sync').onclick = () => post({ t: 'extscan' });
   post({ t: 'extlist' });
   post({ t: 'settingsget' });

@@ -50,7 +50,60 @@ const BLOCKLIST: &[&str] = &[
     "media.net",
     "zedo.com",
     "serving-sys.com",
+    "3lift.com",
+    "33across.com",
+    "adroll.com",
+    "advertising.com",
+    "agkn.com",
+    "appsflyer.com",
+    "bidswitch.net",
+    "bounceexchange.com",
+    "chartbeat.com",
+    "clarity.ms",
+    "contextweb.com",
+    "crwdcntrl.net",
+    "demdex.net",
+    "dotomi.com",
+    "everesttech.net",
+    "exelator.com",
+    "fullstory.com",
+    "gumgum.com",
+    "indexww.com",
+    "inmobi.com",
+    "lijit.com",
+    "liadm.com",
+    "mgid.com",
+    "mixpanel.com",
+    "nr-data.net",
+    "omtrdc.net",
+    "popads.net",
+    "propellerads.com",
+    "revcontent.com",
+    "rlcdn.com",
+    "sharethrough.com",
+    "sitescout.com",
+    "smaato.net",
+    "sonobi.com",
+    "spotxchange.com",
+    "stickyadstv.com",
+    "tapad.com",
+    "tribalfusion.com",
+    "turn.com",
+    "undertone.com",
+    "adcolony.com",
+    "applovin.com",
+    "unityads.unity3d.com",
+    "truehits.net",
 ];
+
+/// Hosts where the user switched blocking off.
+static ALLOWED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+pub fn set_allowed(hosts: Vec<String>) {
+    if let Ok(mut a) = ALLOWED.lock() {
+        *a = hosts;
+    }
+}
 
 fn host_of(uri: &str) -> Option<&str> {
     let rest = uri.split("://").nth(1)?;
@@ -74,7 +127,7 @@ pub fn install_adblock(view: &WebView) {
         let _ = webview.AddWebResourceRequestedFilter(&HSTRING::from("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
         let mut token = Default::default();
         let _ = webview.add_WebResourceRequested(
-            &WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
+            &WebResourceRequestedEventHandler::create(Box::new(move |sender, args| {
                 if !ADBLOCK.load(Ordering::Relaxed) {
                     return Ok(());
                 }
@@ -90,6 +143,15 @@ pub fn install_adblock(view: &WebView) {
                 request.Uri(&mut uri)?;
                 let uri = take_pwstr(uri);
                 if host_of(&uri).is_some_and(is_blocked) {
+                    if let Some(page) = sender {
+                        let mut source = PWSTR::null();
+                        page.Source(&mut source)?;
+                        let source = take_pwstr(source);
+                        let site = host_of(&source).unwrap_or("");
+                        if ALLOWED.lock().is_ok_and(|a| a.iter().any(|h| h == site)) {
+                            return Ok(());
+                        }
+                    }
                     let response = env.CreateWebResourceResponse(None, 403, &HSTRING::from("Blocked"), &HSTRING::from(""))?;
                     args.SetResponse(&response)?;
                     BLOCKED.fetch_add(1, Ordering::Relaxed);
@@ -279,5 +341,34 @@ pub fn clear_web_data(view: &WebView) {
         let kinds = COREWEBVIEW2_BROWSING_DATA_KINDS_ALL_SITE | COREWEBVIEW2_BROWSING_DATA_KINDS_DISK_CACHE;
         let done = ClearBrowsingDataCompletedHandler::create(Box::new(|_| Ok(())));
         let _ = profile2.ClearBrowsingData(kinds, &done);
+    }
+}
+
+/// Report the page's icon address whenever it changes.
+pub fn watch_favicon(view: &WebView, report: impl Fn(String) + 'static) {
+    use webview2_com::FaviconChangedEventHandler;
+    unsafe {
+        let Ok(w15) = view.webview().cast::<ICoreWebView2_15>() else { return };
+        let handler = FaviconChangedEventHandler::create(Box::new(move |sender, _| {
+            if let Some(w) = sender.and_then(|s| s.cast::<ICoreWebView2_15>().ok()) {
+                let mut uri = PWSTR::null();
+                w.FaviconUri(&mut uri)?;
+                report(take_pwstr(uri));
+            }
+            Ok(())
+        }));
+        let mut token = Default::default();
+        let _ = w15.add_FaviconChanged(&handler, &mut token);
+    }
+}
+
+/// True if another WRisp of this user already holds the instance mutex.
+/// The handle is intentionally kept open for the life of the process.
+pub fn already_running() -> bool {
+    use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
+    use windows::Win32::System::Threading::CreateMutexW;
+    unsafe {
+        let handle = CreateMutexW(None, false, &HSTRING::from("Local\\WRisp-single-instance"));
+        handle.is_ok() && GetLastError() == ERROR_ALREADY_EXISTS
     }
 }

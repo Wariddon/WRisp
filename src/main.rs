@@ -9,6 +9,7 @@
 
 mod settings;
 mod ext;
+mod register;
 mod store;
 #[cfg(windows)]
 mod winhooks;
@@ -110,6 +111,8 @@ const HOTKEY_JS: &str = r#"
     else if (e.ctrlKey && !e.altKey && !e.metaKey) {
       if (e.shiftKey && (k === 'i' || k === 'j')) m = 'devtools';
       else if (k === 't' && !e.shiftKey) m = 'new';
+      else if (k === 't') m = 'reopen';
+      else if (k === 'n' && e.shiftKey) m = 'newprivate';
       else if (k === 'w' && !e.shiftKey) m = 'closeactive';
       else if (k === 'l' && !e.shiftKey) m = 'focusurl';
       else if (e.key === ',') m = 'opensettings';
@@ -156,6 +159,7 @@ enum UserEvent {
     OpenTab(u32, String),
     Navigated(u32, String),
     Title(u32, String),
+    Favicon(u32, String),
     Quit,
 }
 
@@ -171,6 +175,9 @@ enum UiMsg {
     Prev,
     FocusUrl,
     Adblock,
+    Reopen,
+    NewPrivate,
+    RegisterBrowser,
     Devtools,
     OpenSettings,
     SettingsGet,
@@ -233,11 +240,14 @@ struct Tab {
     /// Visit waiting to be written to history (url, title, when the title arrived).
     log: Option<(String, String, Instant)>,
     logged_url: String,
+    /// InPrivate tab: not in history, session or the reopen list.
+    private: bool,
+    favicon: String,
 }
 
 impl Tab {
     fn new(id: u32, url: &str, title: &str) -> Tab {
-        Tab { id, url: url.to_string(), title: title.to_string(), view: None, last_active: Instant::now(), nap: false, log: None, logged_url: String::new() }
+        Tab { id, url: url.to_string(), title: title.to_string(), view: None, last_active: Instant::now(), nap: false, log: None, logged_url: String::new(), private: false, favicon: String::new() }
     }
 }
 
@@ -268,10 +278,27 @@ struct App {
     /// Rows currently shown in the omnibox dropdown (0 = closed).
     suggest_rows: usize,
     started: Instant,
+    /// Recently closed addresses, newest last.
+    closed: Vec<String>,
+    last_open_check: Instant,
     /// True while the window is minimized.
     minimized: bool,
     /// Test hook: WRISP_SUGGEST_TEST="query" runs one suggestion lookup and times it.
     suggest_test: Option<String>,
+}
+
+fn is_openable(url: &str) -> bool {
+    url.starts_with("http://") || url.starts_with("https://") || url.starts_with("file:///")
+}
+
+/// The link Windows passed on the command line, if any.
+fn url_argument() -> Option<String> {
+    let arg = std::env::args().nth(1)?;
+    if is_openable(&arg) {
+        return Some(arg);
+    }
+    let p = std::path::absolute(&arg).ok()?;
+    p.is_file().then(|| format!("file:///{}", p.to_string_lossy().replace('\\', "/").replace(' ', "%20")))
 }
 
 fn normalize_input(input: &str, settings: &Settings) -> String {
@@ -358,7 +385,10 @@ impl App {
         let win_proxy = self.proxy.clone();
         let page = page_of(url);
         let internal = page.is_some();
+        let private = self.tabs.iter().any(|t| t.id == id && t.private);
         let mut b = WebViewBuilder::new()
+            .with_incognito(private)
+            .with_hotkeys_zoom(true)
             .with_bounds(self.content_bounds())
             .with_devtools(self.settings.devtools)
             // Pages may only send a small set of shortcut messages. Each built-in
@@ -368,9 +398,9 @@ impl App {
                     let ok = match &m {
                         UiMsg::New | UiMsg::CloseActive | UiMsg::Next | UiMsg::Prev | UiMsg::FocusUrl
                         | UiMsg::Devtools | UiMsg::OpenSettings | UiMsg::OpenHistory | UiMsg::OpenBookmarks
-                        | UiMsg::ToggleBookmark | UiMsg::OpenDownloads | UiMsg::DeleteData => true,
+                        | UiMsg::ToggleBookmark | UiMsg::OpenDownloads | UiMsg::DeleteData | UiMsg::Reopen | UiMsg::NewPrivate => true,
                         UiMsg::SettingsGet | UiMsg::SettingsSet { .. } | UiMsg::ExtScan | UiMsg::ExtList | UiMsg::ExtImport { .. }
-                        | UiMsg::ExtToggle { .. } | UiMsg::ExtRemove { .. } => page == Some(Page::Settings),
+                        | UiMsg::ExtToggle { .. } | UiMsg::ExtRemove { .. } | UiMsg::RegisterBrowser => page == Some(Page::Settings),
                         UiMsg::HistoryQuery { .. } | UiMsg::HistoryDelete { .. } | UiMsg::HistoryClear { .. }
                         | UiMsg::ClearWebData => {
                             page == Some(Page::History)
@@ -423,6 +453,10 @@ impl App {
         #[cfg(windows)]
         if !internal {
             winhooks::install_adblock(&view);
+            let proxy = self.proxy.clone();
+            winhooks::watch_favicon(&view, move |uri| {
+                let _ = proxy.send_event(UserEvent::Favicon(id, uri));
+            });
         }
         Some(view)
     }
@@ -432,6 +466,31 @@ impl App {
         self.next_id += 1;
         self.tabs.push(Tab::new(id, url, ""));
         self.activate(id);
+    }
+
+    fn new_private_tab(&mut self, url: &str) {
+        let id = self.next_id;
+        self.next_id += 1;
+        let mut t = Tab::new(id, url, "");
+        t.private = true;
+        self.tabs.push(t);
+        self.activate(id);
+    }
+
+    /// A link handed over by a second WRisp process (or just "come to the front").
+    fn check_open_request(&mut self) {
+        if self.last_open_check.elapsed() < Duration::from_millis(700) {
+            return;
+        }
+        self.last_open_check = Instant::now();
+        let Some(path) = store::dir().map(|d| d.join("open-url.txt")) else { return };
+        let Ok(url) = std::fs::read_to_string(&path) else { return };
+        let _ = std::fs::remove_file(&path);
+        if is_openable(url.trim()) {
+            self.new_tab(url.trim());
+        }
+        self.window.set_minimized(false);
+        self.window.set_focus();
     }
 
     /// The "three dots" menu. A native popup: it costs nothing until opened.
@@ -454,6 +513,8 @@ impl App {
                 Entry::Item(text, actions.len())
             };
             let new_tab = item("New tab\tCtrl+T".into(), UiMsg::New);
+            let private = item("New private tab\tCtrl+Shift+N".into(), UiMsg::NewPrivate);
+            let reopen = item("Reopen closed tab\tCtrl+Shift+T".into(), UiMsg::Reopen);
 
             let mut history = vec![item("Show all history\tCtrl+H".into(), UiMsg::OpenHistory)];
             let mut seen: Vec<String> = Vec::new();
@@ -488,6 +549,8 @@ impl App {
             let settings = item("Settings and extensions\tCtrl+,".into(), UiMsg::OpenSettings);
             let menu = [
                 new_tab,
+                private,
+                reopen,
                 Entry::Separator,
                 Entry::Sub("History".into(), history),
                 Entry::Sub("Bookmarks".into(), marks),
@@ -560,7 +623,13 @@ impl App {
 
     fn close_tab(&mut self, id: u32) {
         let Some(idx) = self.tabs.iter().position(|t| t.id == id) else { return };
-        self.tabs.remove(idx); // dropping the WebView frees its memory
+        let gone = self.tabs.remove(idx); // dropping the WebView frees its memory
+        if !gone.private && !gone.url.is_empty() {
+            self.closed.push(gone.url.clone());
+            if self.closed.len() > 20 {
+                self.closed.remove(0);
+            }
+        }
         if self.tabs.is_empty() {
             self.new_tab("");
             return;
@@ -576,6 +645,16 @@ impl App {
 
     fn active_view(&self) -> Option<&WebView> {
         self.tabs.iter().find(|t| t.id == self.active).and_then(|t| t.view.as_ref())
+    }
+
+    fn active_host(&self) -> String {
+        self.tabs
+            .iter()
+            .find(|t| t.id == self.active)
+            .and_then(|t| t.url.split("://").nth(1))
+            .and_then(|r| r.split(['/', '?', '#', ':']).next())
+            .unwrap_or("")
+            .to_string()
     }
 
     fn active_page(&self) -> Option<Page> {
@@ -618,6 +697,23 @@ impl App {
         };
         let active = self.active;
         let mut changed = false;
+        // Keep only the most recently used tabs fully awake.
+        let mut awake: Vec<(Instant, u32)> = self
+            .tabs
+            .iter()
+            .filter(|t| t.id != active && !t.nap && t.view.as_ref().is_some_and(|v| !playing_audio(v)))
+            .map(|t| (t.last_active, t.id))
+            .collect();
+        awake.sort_by(|a, b| b.0.cmp(&a.0));
+        for (_, id) in awake.into_iter().skip(self.settings.max_awake.saturating_sub(1) as usize) {
+            if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
+                if let Some(v) = &t.view {
+                    light_sleep(v);
+                    t.nap = true;
+                    changed = true;
+                }
+            }
+        }
         for t in self.tabs.iter_mut() {
             if t.id == active || t.view.is_none() {
                 continue;
@@ -652,7 +748,7 @@ impl App {
             .iter()
             .map(|t| {
                 let marked = self.bookmarks.iter().any(|b| b.url == t.url);
-                serde_json::json!({ "id": t.id, "url": t.url, "title": t.title, "asleep": t.view.is_none(), "nap": t.nap, "bookmarked": marked })
+                serde_json::json!({ "id": t.id, "url": t.url, "title": t.title, "asleep": t.view.is_none(), "nap": t.nap, "bookmarked": marked, "private": t.private, "icon": t.favicon })
             })
             .collect();
         let state = serde_json::json!({ "tabs": tabs, "active": self.active });
@@ -824,6 +920,8 @@ impl App {
         self.settings = s;
         #[cfg(windows)]
         winhooks::ADBLOCK.store(self.settings.adblock, std::sync::atomic::Ordering::Relaxed);
+        #[cfg(windows)]
+        winhooks::set_allowed(self.settings.allow_ads.clone());
         settings::save(&self.settings);
         self.last_mem_poll = Instant::now() - Duration::from_secs(60);
         self.push_settings_page();
@@ -832,9 +930,10 @@ impl App {
     // ---- session persistence ----
 
     fn snapshot(&self) -> Session {
-        let active = self.tabs.iter().position(|t| t.id == self.active).unwrap_or(0);
+        let kept: Vec<&Tab> = self.tabs.iter().filter(|t| !t.private).collect();
+        let active = kept.iter().position(|t| t.id == self.active).unwrap_or(0);
         Session {
-            tabs: self.tabs.iter().map(|t| SavedTab { url: t.url.clone(), title: t.title.clone() }).collect(),
+            tabs: kept.iter().map(|t| SavedTab { url: t.url.clone(), title: t.title.clone() }).collect(),
             active,
         }
     }
@@ -896,8 +995,9 @@ impl App {
         #[cfg(windows)]
         {
             use std::sync::atomic::Ordering;
+            let here = self.active_host();
             let shield = serde_json::json!({
-                "on": winhooks::ADBLOCK.load(Ordering::Relaxed),
+                "on": winhooks::ADBLOCK.load(Ordering::Relaxed) && !self.settings.allow_ads.contains(&here),
                 "count": winhooks::BLOCKED.load(Ordering::Relaxed),
             });
             let _ = self.chrome.evaluate_script(&format!("window.setShield({shield})"));
@@ -973,6 +1073,16 @@ impl App {
             UiMsg::FocusUrl => self.focus_url(),
             UiMsg::OpenSettings => self.open_page(Page::Settings),
             UiMsg::OpenHistory => self.open_page(Page::History),
+            UiMsg::Reopen => {
+                if let Some(url) = self.closed.pop() {
+                    self.new_tab(&url);
+                }
+            }
+            UiMsg::NewPrivate => {
+                self.new_private_tab("");
+                self.focus_url();
+            }
+            UiMsg::RegisterBrowser => register::register_and_open_settings(),
             UiMsg::Menu => self.show_menu(),
             UiMsg::OpenDownloads => {
                 #[cfg(windows)]
@@ -1034,8 +1144,16 @@ impl App {
                 }
             }
             UiMsg::Adblock => {
+                // The shield switches blocking for the current site only.
                 let mut s = self.settings.clone();
-                s.adblock = !s.adblock;
+                let here = self.active_host();
+                if !s.adblock {
+                    s.adblock = true;
+                } else if let Some(i) = s.allow_ads.iter().position(|h| *h == here) {
+                    s.allow_ads.remove(i);
+                } else if !here.is_empty() {
+                    s.allow_ads.push(here);
+                }
                 self.apply_settings(s);
                 // Reload so the page is fetched with the new setting.
                 if let Some(v) = self.active_view() {
@@ -1125,6 +1243,16 @@ fn env_u64(name: &str) -> Option<u64> {
 }
 
 fn main() {
+    // One window per user: a second start hands its link to the first and exits.
+    // (Test runs with their own data folder or tab list are left alone.)
+    #[cfg(windows)]
+    if std::env::var_os("WRISP_DATA_DIR").is_none() && std::env::var_os("WRISP_OPEN").is_none() && winhooks::already_running() {
+        if let Some(d) = store::dir() {
+            let _ = std::fs::create_dir_all(&d);
+            let _ = std::fs::write(d.join("open-url.txt"), url_argument().unwrap_or_default());
+        }
+        return;
+    }
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
     #[allow(unused_mut)]
@@ -1218,13 +1346,22 @@ fn main() {
         started: Instant::now(),
         suggest_test: std::env::var("WRISP_SUGGEST_TEST").ok(),
         minimized: false,
+        closed: Vec::new(),
+        last_open_check: Instant::now(),
     };
+    #[cfg(windows)]
+    winhooks::set_allowed(app.settings.allow_ads.clone());
     if benchmark {
         for u in open_list.split(';').map(str::trim).filter(|u| !u.is_empty()) {
             app.new_tab(u);
         }
-    } else if !(app.settings.restore_session && app.restore_session()) {
-        app.new_tab("");
+    } else {
+        let restored = app.settings.restore_session && app.restore_session();
+        if let Some(url) = url_argument() {
+            app.new_tab(&url);
+        } else if !restored {
+            app.new_tab("");
+        }
     }
 
     let mut minimize_after: Option<u64> = std::env::var("WRISP_MINIMIZE_AFTER").ok().and_then(|v| v.parse().ok());
@@ -1269,8 +1406,19 @@ fn main() {
             }
             Event::UserEvent(UserEvent::OpenTab(id, url)) => {
                 if id == app.active && (url.starts_with("http://") || url.starts_with("https://")) {
-                    app.new_tab(&url);
+                    // A link opened from a private tab stays private.
+                    if app.tabs.iter().any(|t| t.id == id && t.private) {
+                        app.new_private_tab(&url);
+                    } else {
+                        app.new_tab(&url);
+                    }
                 }
+            }
+            Event::UserEvent(UserEvent::Favicon(id, uri)) => {
+                if let Some(t) = app.tabs.iter_mut().find(|t| t.id == id) {
+                    t.favicon = if uri.starts_with("http://") || uri.starts_with("https://") { uri } else { String::new() };
+                }
+                app.push_state();
             }
             Event::UserEvent(UserEvent::Navigated(id, url)) => {
                 if let Some(t) = app.tabs.iter_mut().find(|t| t.id == id) {
@@ -1282,7 +1430,7 @@ fn main() {
             }
             Event::UserEvent(UserEvent::Title(id, title)) => {
                 if let Some(t) = app.tabs.iter_mut().find(|t| t.id == id) {
-                    if t.url.starts_with("http://") || t.url.starts_with("https://") {
+                    if !t.private && (t.url.starts_with("http://") || t.url.starts_with("https://")) {
                         t.log = Some((t.url.clone(), title.clone(), Instant::now()));
                     }
                     t.title = title;
@@ -1295,6 +1443,7 @@ fn main() {
                     minimize_after = None;
                     app.window.set_minimized(true);
                 }
+                app.check_open_request();
                 app.sync_minimized();
                 app.suspend_idle_tabs();
                 app.poll_memory();

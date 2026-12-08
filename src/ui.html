@@ -40,6 +40,7 @@
   .srow .su { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: #8b919c; font-size: 12px; }
   #bar button#shield { width: auto; padding: 0 10px; font-size: 12px; color: #8fd19e; }
   #bar button#shield.off { color: #8b919c; text-decoration: line-through; }
+  .tab img { width: 16px; height: 16px; margin-right: 8px; flex: none; }
   #mem { min-width: 70px; text-align: right; color: #8fd19e; font-variant-numeric: tabular-nums; padding-right: 4px; }
 </style>
 </head>
@@ -78,7 +79,12 @@
       el.className = 'tab' + (t.id === s.active ? ' active' : '') + (t.asleep ? ' asleep' : '') + (t.nap ? ' nap' : '');
       el.title = t.asleep ? 'Suspended - memory freed, reloads on click' : t.title;
       el.innerHTML = '<span class="title"></span><span class="x">&#10005;</span>';
-      el.querySelector('.title').textContent = (t.asleep ? '\u{1F4A4} ' : '') + (t.title || t.url || 'New tab');
+      el.querySelector('.title').textContent = (t.private ? '\u{1F576} ' : '') + (t.asleep ? '\u{1F4A4} ' : '') + (t.title || t.url || 'New tab');
+      if (t.icon) {
+        const img = document.createElement('img');
+        img.src = t.icon; img.onerror = () => img.remove();
+        el.prepend(img);
+      }
       el.onclick = () => post({ t: 'switch', id: t.id });
       el.onauxclick = (e) => { if (e.button === 1) post({ t: 'close', id: t.id }); };
       el.querySelector('.x').onclick = (e) => { e.stopPropagation(); post({ t: 'close', id: t.id }); };
@@ -125,7 +131,7 @@
     const el = document.getElementById('shield');
     el.className = s.on ? '' : 'off';
     el.textContent = '\u{1F6E1} ' + s.count;
-    el.title = s.on ? 'Blocked ' + s.count + ' ad/tracker requests (click to turn off)' : 'Ad blocker is off (click to turn on)';
+    el.title = s.on ? 'Blocked ' + s.count + ' ad/tracker requests (click to allow ads on this site)' : 'Ads are allowed here (click to block them)';
   };
   window.setMax = (m) => {
     const b = document.getElementById('wmax');
@@ -171,6 +177,8 @@
     const k = e.key.toLowerCase();
     if (e.shiftKey && (k === 'i' || k === 'j')) { e.preventDefault(); post({ t: 'devtools' }); }
     else if (k === 't' && !e.shiftKey) { e.preventDefault(); post({ t: 'new' }); }
+    else if (k === 't') { e.preventDefault(); post({ t: 'reopen' }); }
+    else if (k === 'n' && e.shiftKey) { e.preventDefault(); post({ t: 'newprivate' }); }
     else if (k === 'w' && !e.shiftKey) { e.preventDefault(); post({ t: 'closeactive' }); }
     else if (k === 'l' && !e.shiftKey) { e.preventDefault(); urlEl.focus(); }
     else if (e.key === ',') { e.preventDefault(); post({ t: 'opensettings' }); }

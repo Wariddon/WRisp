@@ -94,3 +94,9 @@ $d = "<dir>"; $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = "rust-lld"; $env
 
 ## Menu (v0.8.0)
 The toolbar's three-dot button opens a native menu: new tab, History (8 recent), Bookmarks (20 newest), Downloads (`Ctrl+J`), Delete browsing data (`Ctrl+Shift+Del`, history page, including cookies and cache), Settings and extensions. Native popup, so it costs no memory until opened.
+
+## v0.9.0
+- Reopen closed tab (`Ctrl+Shift+T`), private tab (`Ctrl+Shift+N`: InPrivate, not saved to history or session), zoom (`Ctrl` `+` / `-` / `0`), site icons on tabs.
+- The shield button now allows or blocks ads for the current site only (the global switch stays in Settings). Blocklist grown to about 80 hosts.
+- New setting "Tabs kept fully awake" (default 3): older tabs are napped at once.
+- One window per user: opening a link while WRisp runs adds a tab to it. Settings > Default browser registers WRisp for the current user (HKCU) and opens Windows "Default apps".

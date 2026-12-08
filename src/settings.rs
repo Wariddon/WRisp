@@ -21,6 +21,10 @@ pub struct Settings {
     pub restore_session: bool,
     /// Also stop muted videos from starting by themselves (applies after restart).
     pub block_autoplay: bool,
+    /// How many tabs may stay fully awake; older ones are napped at once.
+    pub max_awake: u64,
+    /// Sites (host names) where the ad blocker is switched off.
+    pub allow_ads: Vec<String>,
 }
 
 impl Default for Settings {
@@ -34,6 +38,8 @@ impl Default for Settings {
             devtools: true,
             restore_session: true,
             block_autoplay: true,
+            max_awake: 3,
+            allow_ads: Vec::new(),
         }
     }
 }
@@ -42,6 +48,7 @@ impl Settings {
     pub fn sanitize(&mut self) {
         self.sleep_secs = self.sleep_secs.clamp(5, 3600);
         self.destroy_mins = self.destroy_mins.clamp(1, 240);
+        self.max_awake = self.max_awake.clamp(1, 20);
         if !matches!(self.search_engine.as_str(), "duckduckgo" | "google" | "bing" | "brave") {
             self.search_engine = "duckduckgo".into();
         }
