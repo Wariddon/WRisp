@@ -372,3 +372,27 @@ pub fn already_running() -> bool {
         handle.is_ok() && GetLastError() == ERROR_ALREADY_EXISTS
     }
 }
+
+/// Report the page zoom (percent) whenever it changes (Ctrl +/-/0, Ctrl+wheel).
+pub fn watch_zoom(view: &WebView, report: impl Fn(u32) + 'static) {
+    use webview2_com::ZoomFactorChangedEventHandler;
+    unsafe {
+        let handler = ZoomFactorChangedEventHandler::create(Box::new(move |controller, _| {
+            if let Some(c) = controller {
+                let mut factor = 1.0f64;
+                c.ZoomFactor(&mut factor)?;
+                report((factor * 100.0).round() as u32);
+            }
+            Ok(())
+        }));
+        let mut token = Default::default();
+        let _ = view.controller().add_ZoomFactorChanged(&handler, &mut token);
+    }
+}
+
+/// Current page zoom in percent.
+pub fn zoom_percent(view: &WebView) -> Option<u32> {
+    let mut factor = 1.0f64;
+    unsafe { view.controller().ZoomFactor(&mut factor).ok()? };
+    Some((factor * 100.0).round() as u32)
+}

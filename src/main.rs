@@ -1,4 +1,4 @@
-﻿//! WRisp - a memory-frugal browser shell.
+//! WRisp - a memory-frugal browser shell.
 //!
 //! Rust owns the window, tabs and memory policy. Rendering is delegated to the
 //! system WebView2 engine. Memory is saved in two stages: a hidden tab is first
@@ -160,6 +160,8 @@ enum UserEvent {
     Navigated(u32, String),
     Title(u32, String),
     Favicon(u32, String),
+    /// Page zoom of a tab changed (percent).
+    Zoom(u32, u32),
     Quit,
 }
 
@@ -176,6 +178,7 @@ enum UiMsg {
     FocusUrl,
     Adblock,
     Reopen,
+    ZoomReset,
     NewPrivate,
     RegisterBrowser,
     /// Only sent by the menu: no page is allowed to post it.
@@ -245,11 +248,13 @@ struct Tab {
     /// InPrivate tab: not in history, session or the reopen list.
     private: bool,
     favicon: String,
+    /// Page zoom in percent.
+    zoom: u32,
 }
 
 impl Tab {
     fn new(id: u32, url: &str, title: &str) -> Tab {
-        Tab { id, url: url.to_string(), title: title.to_string(), view: None, last_active: Instant::now(), nap: false, log: None, logged_url: String::new(), private: false, favicon: String::new() }
+        Tab { id, url: url.to_string(), title: title.to_string(), view: None, last_active: Instant::now(), nap: false, log: None, logged_url: String::new(), private: false, favicon: String::new(), zoom: 100 }
     }
 }
 
@@ -453,6 +458,13 @@ impl App {
         };
         let view = b.build_as_child(&self.window).ok()?;
         #[cfg(windows)]
+        {
+            let proxy = self.proxy.clone();
+            winhooks::watch_zoom(&view, move |percent| {
+                let _ = proxy.send_event(UserEvent::Zoom(id, percent));
+            });
+        }
+        #[cfg(windows)]
         if !internal {
             winhooks::install_adblock(&view);
             let proxy = self.proxy.clone();
@@ -477,6 +489,21 @@ impl App {
         t.private = true;
         self.tabs.push(t);
         self.activate(id);
+    }
+
+    /// A link handed over by a second WRisp process (or just "come to the front").
+    /// Safety net for the zoom badge: the change event is not raised in every case.
+    fn sync_zoom(&mut self) {
+        #[cfg(windows)]
+        {
+            let active = self.active;
+            let Some(t) = self.tabs.iter_mut().find(|t| t.id == active) else { return };
+            let Some(percent) = t.view.as_ref().and_then(winhooks::zoom_percent) else { return };
+            if percent != t.zoom {
+                t.zoom = percent;
+                self.push_state();
+            }
+        }
     }
 
     /// A link handed over by a second WRisp process (or just "come to the front").
@@ -608,6 +635,7 @@ impl App {
             let url = self.tabs[idx].url.clone();
             let view = self.build_view(id, &url);
             self.tabs[idx].view = view;
+            self.tabs[idx].zoom = 100; // a fresh webview starts unzoomed
         } else if let Some(v) = &self.tabs[idx].view {
             if self.tabs[idx].nap {
                 wake(v);
@@ -758,7 +786,7 @@ impl App {
             .iter()
             .map(|t| {
                 let marked = self.bookmarks.iter().any(|b| b.url == t.url);
-                serde_json::json!({ "id": t.id, "url": t.url, "title": t.title, "asleep": t.view.is_none(), "nap": t.nap, "bookmarked": marked, "private": t.private, "icon": t.favicon })
+                serde_json::json!({ "id": t.id, "url": t.url, "title": t.title, "asleep": t.view.is_none(), "nap": t.nap, "bookmarked": marked, "private": t.private, "icon": t.favicon, "zoom": t.zoom })
             })
             .collect();
         let state = serde_json::json!({ "tabs": tabs, "active": self.active });
@@ -1083,6 +1111,11 @@ impl App {
             UiMsg::FocusUrl => self.focus_url(),
             UiMsg::OpenSettings => self.open_page(Page::Settings),
             UiMsg::OpenHistory => self.open_page(Page::History),
+            UiMsg::ZoomReset => {
+                if let Some(v) = self.active_view() {
+                    let _ = v.zoom(1.0);
+                }
+            }
             UiMsg::Reopen => {
                 if let Some(url) = self.closed.pop() {
                     self.new_tab(&url);
@@ -1379,6 +1412,7 @@ fn main() {
         }
     }
 
+    let mut zoom_test: Option<f64> = std::env::var("WRISP_ZOOM_TEST").ok().and_then(|v| v.parse().ok());
     let mut minimize_after: Option<u64> = std::env::var("WRISP_MINIMIZE_AFTER").ok().and_then(|v| v.parse().ok());
     event_loop.run(move |event, _, control_flow| {
         let tick = if app.minimized { 5 } else { 1 };
@@ -1429,6 +1463,12 @@ fn main() {
                     }
                 }
             }
+            Event::UserEvent(UserEvent::Zoom(id, percent)) => {
+                if let Some(t) = app.tabs.iter_mut().find(|t| t.id == id) {
+                    t.zoom = percent;
+                }
+                app.push_state();
+            }
             Event::UserEvent(UserEvent::Favicon(id, uri)) => {
                 if let Some(t) = app.tabs.iter_mut().find(|t| t.id == id) {
                     t.favicon = if uri.starts_with("http://") || uri.starts_with("https://") { uri } else { String::new() };
@@ -1453,12 +1493,19 @@ fn main() {
                 app.push_state();
             }
             Event::MainEventsCleared => {
+                // Test hook: WRISP_ZOOM_TEST=1.25 zooms the active tab once (key presses cannot be simulated).
+                if zoom_test.is_some() && app.started.elapsed() >= Duration::from_secs(6) {
+                    if let (Some(z), Some(v)) = (zoom_test.take(), app.active_view()) {
+                        let _ = v.zoom(z);
+                    }
+                }
                 // Test hook: WRISP_MINIMIZE_AFTER=secs minimizes the window once.
                 if minimize_after.is_some_and(|s| app.started.elapsed() >= Duration::from_secs(s)) {
                     minimize_after = None;
                     app.window.set_minimized(true);
                 }
                 app.check_open_request();
+                app.sync_zoom();
                 app.sync_minimized();
                 app.suspend_idle_tabs();
                 app.poll_memory();

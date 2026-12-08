@@ -103,3 +103,6 @@ The toolbar's three-dot button opens a native menu: new tab, History (8 recent),
 
 ## v0.9.1
 The three-dot menu has an Extensions submenu that opens an extension's popup (or options page) as a tab. Popups that act on the current page do not work this way, and there are still no toolbar icons for extensions.
+
+## v0.9.2
+Zooming shows the percentage in the address bar; click it to go back to 100%.

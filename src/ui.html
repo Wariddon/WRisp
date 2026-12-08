@@ -30,6 +30,9 @@
   #url { flex: 1; height: 28px; border: 1px solid transparent; border-radius: 14px; padding: 0 36px 0 14px; background: #1b1d23; color: #e4e6eb; outline: none; font: inherit; }
   #url:focus { border-color: #7aa2ff; }
   #bar button#star { position: absolute; right: 4px; top: 2px; width: 24px; height: 24px; border-radius: 12px; font-size: 15px; color: #9aa0ab; }
+  #bar button#zoom { display: none; position: absolute; right: 32px; top: 3px; width: auto; height: 22px; padding: 0 9px; border-radius: 11px; font-size: 12px; background: #3a3f4a; color: #e4e6eb; }
+  #urlwrap.zoomed #url { padding-right: 96px; }
+  #urlwrap.zoomed #bar button#zoom, #bar #urlwrap.zoomed button#zoom { display: block; }
   #bar button#star.on { color: #f2c94c; }
   #sugg { display: none; position: fixed; left: 8px; right: 8px; top: 76px; padding: 4px 0; background: #2a2d35; border-radius: 0 0 12px 12px; }
   .srow { display: flex; align-items: center; gap: 10px; height: 36px; padding: 0 16px; cursor: default; }
@@ -60,6 +63,7 @@
     <button id="reload" title="Reload">&#10227;</button>
     <div id="urlwrap">
       <input id="url" spellcheck="false" autocomplete="off" placeholder="Search or enter address">
+      <button id="zoom" title="Zoom (click to reset to 100%)">100%</button>
       <button id="star" title="Bookmark this page (Ctrl+D)">&#9734;</button>
     </div>
     <button id="shield" title="Ad and tracker blocker (click to toggle)">&#128737; 0</button>
@@ -96,10 +100,25 @@
     tabsEl.appendChild(plus);
     const cur = s.tabs.find(t => t.id === s.active);
     if (cur && document.activeElement !== urlEl) urlEl.value = cur.url || '';
+    if (cur) showZoom(cur.id, cur.zoom);
     const star = document.getElementById('star');
     star.className = cur && cur.bookmarked ? 'on' : '';
     star.textContent = cur && cur.bookmarked ? '★' : '☆';
   };
+
+  // Zoom badge: stays while the page is not at 100%, and flashes on returning to it.
+  let zoomSeen = null, zoomTimer = null;
+  function showZoom(id, percent) {
+    const wrap = document.getElementById('urlwrap');
+    const changed = zoomSeen && zoomSeen.id === id && zoomSeen.percent !== percent;
+    const same = zoomSeen && zoomSeen.id === id && zoomSeen.percent === percent;
+    zoomSeen = { id, percent };
+    document.getElementById('zoom').textContent = percent + '%';
+    if (same && zoomTimer) return; // keep the flash running
+    clearTimeout(zoomTimer); zoomTimer = null;
+    wrap.classList.toggle('zoomed', percent !== 100 || changed);
+    if (percent === 100 && changed) zoomTimer = setTimeout(() => { zoomTimer = null; wrap.classList.remove('zoomed'); }, 1500);
+  }
 
   // ---- omnibox suggestions (the toolbar grows downward while the list is open) ----
   const suggEl = document.getElementById('sugg');
@@ -166,6 +185,7 @@
   window.addEventListener('blur', closeSugg);
   urlEl.addEventListener('focus', () => urlEl.select());
   document.getElementById('star').onclick = () => post({ t: 'togglebookmark' });
+  document.getElementById('zoom').onclick = () => post({ t: 'zoomreset' });
   document.getElementById('menu').onclick = () => post({ t: 'menu' });
   document.getElementById('back').onclick = () => post({ t: 'back' });
   document.getElementById('fwd').onclick = () => post({ t: 'fwd' });
