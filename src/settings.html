@@ -45,6 +45,11 @@
   </section>
 
   <section>
+    <h2>Media</h2>
+    <div class="row"><div class="t">Stop videos from playing by themselves<small>Saves CPU and GPU. Videos start when you click. Applies after restarting WRisp.</small></div><input type="checkbox" id="block_autoplay"></div>
+  </section>
+
+  <section>
     <h2>Privacy</h2>
     <div class="row"><div class="t">Block ads and trackers<small>Blocks requests to well-known ad and tracking hosts.</small></div><input type="checkbox" id="adblock"></div>
   </section>
@@ -79,7 +84,7 @@
 <script>
   const post = (o) => window.ipc.postMessage(JSON.stringify(o));
   let S = null;
-  const ids = ['sleep_secs', 'destroy_mins', 'pressure_aware', 'adblock', 'search_engine', 'devtools', 'restore_session'];
+  const ids = ['sleep_secs', 'destroy_mins', 'pressure_aware', 'adblock', 'search_engine', 'devtools', 'restore_session', 'block_autoplay'];
   const el = (id) => document.getElementById(id);
 
   window.setSettings = (s) => {

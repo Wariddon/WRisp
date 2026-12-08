@@ -19,6 +19,8 @@ pub struct Settings {
     /// Allow F12 / Ctrl+Shift+I DevTools.
     pub devtools: bool,
     pub restore_session: bool,
+    /// Also stop muted videos from starting by themselves (applies after restart).
+    pub block_autoplay: bool,
 }
 
 impl Default for Settings {
@@ -31,6 +33,7 @@ impl Default for Settings {
             search_engine: "duckduckgo".into(),
             devtools: true,
             restore_session: true,
+            block_autoplay: true,
         }
     }
 }

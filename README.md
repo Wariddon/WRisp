@@ -78,3 +78,16 @@ Settings > Extensions > **Sync from Chrome** lists the extensions in your Chrome
 - With no extension enabled nothing extra is loaded. One tiny test extension measured within noise (3 runs each: 188/185/192 MB vs 190/191/186 MB); real extensions with background pages will cost more.
 - Measured with all 18 extensions from a real Chrome profile enabled: about 900-1,250 MB (about 30 extension processes) versus about 170 MB with none. Extensions are the biggest RAM cost in any Chromium browser, so enable only the few you need.
 - On every start WRisp removes extensions from the WebView2 profile that are not enabled in `extensions\`, so a removed or disabled extension really stops loading.
+
+## Using less CPU / RAM (v0.7.0)
+- Minimizing the window now naps the foreground tab too (not if it plays audio). On an animation-heavy test page, 3 runs each: CPU 30-36% of a core before, about 1% after; RAM while minimized 99-285 MB before, 11-194 MB after. No meaningful change while the window is visible.
+- Memory polling is less frequent (5 s, 30 s while minimized).
+- New setting "Stop videos from playing by themselves" (on by default, applies after restart).
+- GPU flags were tested and not adopted: `--disable-gpu` and `--in-process-gpu` roughly doubled CPU.
+
+## Building without Visual Studio
+Fetch the Microsoft libraries with [xwin](https://github.com/Jake-Shadle/xwin) (`xwin --accept-license splat --output <dir>`), then:
+
+```powershell
+$d = "<dir>"; $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = "rust-lld"; $env:LIB = "$d\crt\lib\x86_64;$d\sdk\lib\um\x86_64;$d\sdk\lib\ucrt\x86_64"; cargo build --release
+```

@@ -77,14 +77,22 @@ fn page_html(p: Page) -> &'static str {
 /// Whether extension support was switched on at startup (must stay fixed for the whole run).
 static EXT_ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
+/// Read once at startup: browser flags cannot change while WebView2 is running.
+static BLOCK_AUTOPLAY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn browser_args() -> String {
     let mut a = String::from(
         "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
          --renderer-process-limit=3 \
          --disable-background-networking --disable-component-update --disable-sync \
-         --autoplay-policy=document-user-activation-required \
          --js-flags=--max-old-space-size=768",
     );
+    // "Block all autoplay" also stops muted videos; otherwise only ones with sound.
+    a.push_str(if BLOCK_AUTOPLAY.load(std::sync::atomic::Ordering::Relaxed) {
+        " --autoplay-policy=user-gesture-required"
+    } else {
+        " --autoplay-policy=document-user-activation-required"
+    });
     // Diagnostic switch: WRISP_LOWEND=1 turns Chromium's low-end device mode on.
     if std::env::var_os("WRISP_LOWEND").is_some() {
         a.push_str(" --enable-low-end-device-mode");
@@ -254,6 +262,8 @@ struct App {
     /// Rows currently shown in the omnibox dropdown (0 = closed).
     suggest_rows: usize,
     started: Instant,
+    /// True while the window is minimized.
+    minimized: bool,
     /// Test hook: WRISP_SUGGEST_TEST="query" runs one suggestion lookup and times it.
     suggest_test: Option<String>,
 }
@@ -492,6 +502,31 @@ impl App {
 
     fn active_page(&self) -> Option<Page> {
         self.tabs.iter().find(|t| t.id == self.active).and_then(|t| page_of(&t.url))
+    }
+
+    /// While minimized the foreground tab is napped too (unless it plays audio).
+    fn sync_minimized(&mut self) {
+        let min = self.window.is_minimized();
+        let active = self.active;
+        let changed = min != self.minimized;
+        self.minimized = min;
+        let Some(t) = self.tabs.iter_mut().find(|t| t.id == active) else { return };
+        let Some(v) = &t.view else { return };
+        if min {
+            if !t.nap && !playing_audio(v) {
+                // WebView2 only suspends a hidden view.
+                let _ = v.set_visible(false);
+                light_sleep(v);
+                t.nap = true;
+            }
+        } else if changed {
+            if t.nap {
+                wake(v);
+                t.nap = false;
+            }
+            let _ = v.set_visible(true);
+            self.push_state();
+        }
     }
 
     fn suspend_idle_tabs(&mut self) {
@@ -766,7 +801,9 @@ impl App {
     }
 
     fn poll_memory(&mut self) {
-        if self.last_mem_poll.elapsed() < Duration::from_secs(3) {
+        // Walking the process list costs CPU: do it rarely when nobody is looking.
+        let every = if self.minimized { 30 } else { 5 };
+        if self.last_mem_poll.elapsed() < Duration::from_secs(every) {
             return;
         }
         self.last_mem_poll = Instant::now();
@@ -1023,6 +1060,8 @@ fn main() {
     #[cfg(windows)]
     winhooks::ADBLOCK.store(settings.adblock, std::sync::atomic::Ordering::Relaxed);
 
+    BLOCK_AUTOPLAY.store(settings.block_autoplay, std::sync::atomic::Ordering::Relaxed);
+
     let ipc_proxy = proxy.clone();
     #[allow(unused_mut)]
     let mut chrome_builder = WebViewBuilder::new()
@@ -1088,6 +1127,7 @@ fn main() {
         suggest_rows: 0,
         started: Instant::now(),
         suggest_test: std::env::var("WRISP_SUGGEST_TEST").ok(),
+        minimized: false,
     };
     if benchmark {
         for u in open_list.split(';').map(str::trim).filter(|u| !u.is_empty()) {
@@ -1097,8 +1137,10 @@ fn main() {
         app.new_tab("");
     }
 
+    let mut minimize_after: Option<u64> = std::env::var("WRISP_MINIMIZE_AFTER").ok().and_then(|v| v.parse().ok());
     event_loop.run(move |event, _, control_flow| {
-        *control_flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_secs(1));
+        let tick = if app.minimized { 5 } else { 1 };
+        *control_flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_secs(tick));
         match event {
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
                 app.save_session(true);
@@ -1158,6 +1200,12 @@ fn main() {
                 app.push_state();
             }
             Event::MainEventsCleared => {
+                // Test hook: WRISP_MINIMIZE_AFTER=secs minimizes the window once.
+                if minimize_after.is_some_and(|s| app.started.elapsed() >= Duration::from_secs(s)) {
+                    minimize_after = None;
+                    app.window.set_minimized(true);
+                }
+                app.sync_minimized();
                 app.suspend_idle_tabs();
                 app.poll_memory();
                 app.save_session(false);
