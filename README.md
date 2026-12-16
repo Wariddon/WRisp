@@ -109,3 +109,6 @@ Zooming shows the percentage in the address bar; click it to go back to 100%.
 
 ## v0.10.0
 Settings > Appearance: dark or light theme (applies at once; websites that support it follow). The start page shows the author credit and version.
+
+## v0.11.0
+Right-click a tab (like Chrome): New tab to the right, Reload, Duplicate, Pin/Unpin (pinned tabs show only their icon and are restored), Mute site, Close, Close other tabs, Close tabs to the right, Reopen closed tab. Native menus follow the light/dark theme.

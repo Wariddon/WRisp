@@ -172,6 +172,8 @@ enum UiMsg {
     Ready,
     New,
     Switch { id: u32 },
+    /// Right-click on a tab (toolbar only).
+    TabMenu { id: u32 },
     Close { id: u32 },
     CloseActive,
     Next,
@@ -223,6 +225,8 @@ enum UiMsg {
 struct SavedTab {
     url: String,
     title: String,
+    #[serde(default)]
+    pinned: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -248,6 +252,8 @@ struct Tab {
     logged_url: String,
     /// InPrivate tab: not in history, session or the reopen list.
     private: bool,
+    /// Pinned tabs sit first, show only their icon and survive "close others".
+    pinned: bool,
     favicon: String,
     /// Page zoom in percent.
     zoom: u32,
@@ -255,7 +261,7 @@ struct Tab {
 
 impl Tab {
     fn new(id: u32, url: &str, title: &str) -> Tab {
-        Tab { id, url: url.to_string(), title: title.to_string(), view: None, last_active: Instant::now(), nap: false, log: None, logged_url: String::new(), private: false, favicon: String::new(), zoom: 100 }
+        Tab { id, url: url.to_string(), title: title.to_string(), view: None, last_active: Instant::now(), nap: false, log: None, logged_url: String::new(), private: false, pinned: false, favicon: String::new(), zoom: 100 }
     }
 }
 
@@ -293,6 +299,12 @@ struct App {
     minimized: bool,
     /// Test hook: WRISP_SUGGEST_TEST="query" runs one suggestion lookup and times it.
     suggest_test: Option<String>,
+}
+
+/// Host name of a web address; empty for built-in and blank pages.
+fn host_of(url: &str) -> &str {
+    let rest = url.strip_prefix("http://").or_else(|| url.strip_prefix("https://")).unwrap_or("");
+    rest.split(['/', '?', '#', ':']).next().unwrap_or("")
 }
 
 fn is_openable(url: &str) -> bool {
@@ -597,7 +609,7 @@ impl App {
                 Entry::Separator,
                 settings,
             ];
-            if let Some(id) = winhooks::popup_menu(self.window.hwnd() as isize, &menu) {
+            if let Some(id) = winhooks::popup_menu(self.window.hwnd() as isize, &menu, true) {
                 if id >= 1 && id <= actions.len() {
                     let m = actions.swap_remove(id - 1);
                     self.handle_msg(m);
@@ -646,6 +658,7 @@ impl App {
         }
         self.tabs[idx].nap = false;
         self.tabs[idx].last_active = Instant::now();
+        self.sync_mute();
         self.push_state();
     }
 
@@ -682,18 +695,115 @@ impl App {
         }
     }
 
+    fn is_muted(&self, url: &str) -> bool {
+        let host = host_of(url);
+        !host.is_empty() && self.settings.muted_sites.iter().any(|h| h == host)
+    }
+
+    fn sync_mute(&self) {
+        #[cfg(windows)]
+        for t in &self.tabs {
+            if let Some(v) = &t.view {
+                winhooks::set_muted(v, self.is_muted(&t.url));
+            }
+        }
+    }
+
+    fn pinned_count(&self) -> usize {
+        self.tabs.iter().filter(|t| t.pinned).count()
+    }
+
+    /// Open a tab at `at`, never in among the pinned ones.
+    fn insert_tab(&mut self, at: usize, url: &str, private: bool) {
+        let id = self.next_id;
+        self.next_id += 1;
+        let mut t = Tab::new(id, url, "");
+        t.private = private;
+        let at = at.clamp(self.pinned_count(), self.tabs.len());
+        self.tabs.insert(at, t);
+        self.activate(id);
+    }
+
+    /// The right-click menu of a tab.
+    fn tab_menu(&mut self, id: u32) {
+        #[cfg(windows)]
+        {
+            use tao::platform::windows::WindowExtWindows;
+            use winhooks::Entry;
+            let Some(idx) = self.tabs.iter().position(|t| t.id == id) else { return };
+            let t = &self.tabs[idx];
+            let (url, private, pinned) = (t.url.clone(), t.private, t.pinned);
+            let muted = self.is_muted(&url);
+            let others: Vec<u32> = self.tabs.iter().filter(|t| t.id != id && !t.pinned).map(|t| t.id).collect();
+            let right: Vec<u32> = self.tabs.iter().skip(idx + 1).filter(|t| !t.pinned).map(|t| t.id).collect();
+            let item = |on: bool, text: &str, n: usize| if on { Entry::Item(text.into(), n) } else { Entry::Grayed(text.into()) };
+            let menu = [
+                item(true, "New tab to the right", 1),
+                Entry::Separator,
+                item(true, "Reload\tCtrl+R", 2),
+                item(true, "Duplicate", 3),
+                item(true, if pinned { "Unpin" } else { "Pin" }, 4),
+                item(!host_of(&url).is_empty(), if muted { "Unmute site" } else { "Mute site" }, 5),
+                Entry::Separator,
+                item(true, "Close\tCtrl+W", 6),
+                item(!others.is_empty(), "Close other tabs", 7),
+                item(!right.is_empty(), "Close tabs to the right", 8),
+                Entry::Separator,
+                item(!self.closed.is_empty(), "Reopen closed tab\tCtrl+Shift+T", 9),
+            ];
+            match winhooks::popup_menu(self.window.hwnd() as isize, &menu, false) {
+                Some(1) => {
+                    self.insert_tab(idx + 1, "", false);
+                    self.focus_url();
+                }
+                Some(2) => {
+                    self.activate(id);
+                    if let Some(v) = self.active_view() {
+                        let _ = v.reload();
+                    }
+                }
+                Some(3) => self.insert_tab(idx + 1, &url, private),
+                Some(4) => {
+                    // Pinning moves to the end of the pinned group; unpinning to just after it.
+                    let mut t = self.tabs.remove(idx);
+                    t.pinned = !pinned;
+                    let at = self.pinned_count();
+                    self.tabs.insert(at, t);
+                    self.push_state();
+                }
+                Some(5) => {
+                    let host = host_of(&url).to_string();
+                    if muted {
+                        self.settings.muted_sites.retain(|h| *h != host);
+                    } else {
+                        self.settings.muted_sites.push(host);
+                    }
+                    settings::save(&self.settings);
+                    self.sync_mute();
+                    self.push_state();
+                }
+                Some(6) => self.close_tab(id),
+                Some(n @ (7 | 8)) => {
+                    let gone = if n == 7 { others } else { right };
+                    if gone.contains(&self.active) {
+                        self.activate(id);
+                    }
+                    for g in gone {
+                        self.close_tab(g);
+                    }
+                }
+                Some(9) => self.handle_msg(UiMsg::Reopen),
+                _ => {}
+            }
+        }
+    }
+
     fn active_view(&self) -> Option<&WebView> {
         self.tabs.iter().find(|t| t.id == self.active).and_then(|t| t.view.as_ref())
     }
 
     fn active_host(&self) -> String {
-        self.tabs
-            .iter()
-            .find(|t| t.id == self.active)
-            .and_then(|t| t.url.split("://").nth(1))
-            .and_then(|r| r.split(['/', '?', '#', ':']).next())
-            .unwrap_or("")
-            .to_string()
+        self.tabs.iter().find(|t| t.id == self.active).map_or("", |t| host_of(&t.url)).to_string()
     }
 
     fn active_page(&self) -> Option<Page> {
@@ -787,7 +897,7 @@ impl App {
             .iter()
             .map(|t| {
                 let marked = self.bookmarks.iter().any(|b| b.url == t.url);
-                serde_json::json!({ "id": t.id, "url": t.url, "title": t.title, "asleep": t.view.is_none(), "nap": t.nap, "bookmarked": marked, "private": t.private, "icon": t.favicon, "zoom": t.zoom })
+                serde_json::json!({ "id": t.id, "url": t.url, "title": t.title, "asleep": t.view.is_none(), "nap": t.nap, "bookmarked": marked, "private": t.private, "pinned": t.pinned, "muted": self.is_muted(&t.url), "icon": t.favicon, "zoom": t.zoom })
             })
             .collect();
         let state = serde_json::json!({ "tabs": tabs, "active": self.active });
@@ -956,6 +1066,9 @@ impl App {
 
     fn apply_settings(&mut self, mut s: Settings) {
         s.sanitize();
+        // Changed outside the Settings page, which may hold an older copy.
+        s.allow_ads = self.settings.allow_ads.clone();
+        s.muted_sites = self.settings.muted_sites.clone();
         let themed = s.theme != self.settings.theme;
         self.settings = s;
         #[cfg(windows)]
@@ -977,6 +1090,8 @@ impl App {
         let _ = self.chrome.load_html(&theme::apply(UI_HTML, light));
         #[cfg(windows)]
         winhooks::set_color_scheme(&self.chrome, light);
+        #[cfg(windows)]
+        winhooks::set_menu_theme(light);
         // Built-in pages and the start page are rebuilt with the new colours.
         for t in self.tabs.iter_mut() {
             if t.url.is_empty() || page_of(&t.url).is_some() {
@@ -993,7 +1108,7 @@ impl App {
         let kept: Vec<&Tab> = self.tabs.iter().filter(|t| !t.private).collect();
         let active = kept.iter().position(|t| t.id == self.active).unwrap_or(0);
         Session {
-            tabs: kept.iter().map(|t| SavedTab { url: t.url.clone(), title: t.title.clone() }).collect(),
+            tabs: kept.iter().map(|t| SavedTab { url: t.url.clone(), title: t.title.clone(), pinned: t.pinned }).collect(),
             active,
         }
     }
@@ -1029,7 +1144,9 @@ impl App {
         for st in &sess.tabs {
             let id = self.next_id;
             self.next_id += 1;
-            self.tabs.push(Tab::new(id, &st.url, &st.title));
+            let mut t = Tab::new(id, &st.url, &st.title);
+            t.pinned = st.pinned;
+            self.tabs.push(t);
         }
         let active_idx = sess.active.min(self.tabs.len() - 1);
         let active_id = self.tabs[active_idx].id;
@@ -1126,6 +1243,7 @@ impl App {
                 self.focus_url();
             }
             UiMsg::Switch { id } => self.activate(id),
+            UiMsg::TabMenu { id } => self.tab_menu(id),
             UiMsg::Close { id } => self.close_tab(id),
             UiMsg::CloseActive => self.close_tab(self.active),
             UiMsg::Next => self.cycle_tab(1),
@@ -1385,6 +1503,8 @@ fn main() {
     #[cfg(windows)]
     winhooks::set_color_scheme(&chrome, settings.light());
     #[cfg(windows)]
+    winhooks::set_menu_theme(settings.light());
+    #[cfg(windows)]
     winhooks::reconcile_extensions(&chrome, ext::installed().into_iter().filter(|e| e.enabled).map(|e| e.id).collect());
 
     // WRISP_OPEN="url1;url2" opens those tabs at startup and skips session
@@ -1505,6 +1625,7 @@ fn main() {
                         t.url = url;
                     }
                 }
+                app.sync_mute();
                 app.push_state();
             }
             Event::UserEvent(UserEvent::Title(id, title)) => {

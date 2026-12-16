@@ -25,6 +25,8 @@ pub struct Settings {
     pub max_awake: u64,
     /// Sites (host names) where the ad blocker is switched off.
     pub allow_ads: Vec<String>,
+    /// Hosts whose tabs are silent.
+    pub muted_sites: Vec<String>,
     /// dark | light
     pub theme: String,
 }
@@ -42,6 +44,7 @@ impl Default for Settings {
             block_autoplay: true,
             max_awake: 3,
             allow_ads: Vec::new(),
+            muted_sites: Vec::new(),
             theme: "dark".into(),
         }
     }

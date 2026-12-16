@@ -285,12 +285,14 @@ pub fn reconcile_extensions(view: &WebView, keep: Vec<String>) {
 
 pub enum Entry {
     Item(String, usize),
+    /// Shown but not clickable.
+    Grayed(String),
     Separator,
     Sub(String, Vec<Entry>),
 }
 
 /// Show a native popup menu at the mouse pointer; returns the chosen item id.
-pub fn popup_menu(hwnd: isize, entries: &[Entry]) -> Option<usize> {
+pub fn popup_menu(hwnd: isize, entries: &[Entry], right_align: bool) -> Option<usize> {
     use windows::Win32::Foundation::{HWND, POINT};
     use windows::Win32::UI::WindowsAndMessaging::*;
     unsafe fn build(entries: &[Entry]) -> windows::core::Result<HMENU> {
@@ -299,6 +301,7 @@ pub fn popup_menu(hwnd: isize, entries: &[Entry]) -> Option<usize> {
             for e in entries {
                 match e {
                     Entry::Item(text, id) => AppendMenuW(menu, MF_STRING, *id, &HSTRING::from(text.as_str()))?,
+                    Entry::Grayed(text) => AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, &HSTRING::from(text.as_str()))?,
                     Entry::Separator => AppendMenuW(menu, MF_SEPARATOR, 0, None)?,
                     Entry::Sub(text, children) => {
                         let sub = build(children)?;
@@ -315,10 +318,36 @@ pub fn popup_menu(hwnd: isize, entries: &[Entry]) -> Option<usize> {
         let mut at = POINT::default();
         let _ = GetCursorPos(&mut at);
         let _ = SetForegroundWindow(hwnd);
-        let chosen = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTALIGN | TPM_TOPALIGN, at.x, at.y, None, hwnd, None);
+        let chosen = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_TOPALIGN | if right_align { TPM_RIGHTALIGN } else { TPM_LEFTALIGN }, at.x, at.y, None, hwnd, None);
         // Destroys the submenus too.
         let _ = DestroyMenu(menu);
         (chosen.0 > 0).then_some(chosen.0 as usize)
+    }
+}
+
+/// Dark or light native popup menus. Uses uxtheme's unnamed exports (the only way
+/// Win32 offers); where they are missing the menus simply stay light.
+pub fn set_menu_theme(light: bool) {
+    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    use windows::core::PCSTR;
+    unsafe {
+        let Ok(lib) = LoadLibraryW(&HSTRING::from("uxtheme.dll")) else { return };
+        if let Some(f) = GetProcAddress(lib, PCSTR(135 as *const u8)) {
+            let set_mode: unsafe extern "system" fn(i32) -> i32 = std::mem::transmute(f);
+            set_mode(if light { 3 } else { 2 });
+        }
+        if let Some(f) = GetProcAddress(lib, PCSTR(136 as *const u8)) {
+            let flush: unsafe extern "system" fn() = std::mem::transmute(f);
+            flush();
+        }
+    }
+}
+
+pub fn set_muted(view: &WebView, muted: bool) {
+    unsafe {
+        if let Ok(w8) = view.webview().cast::<ICoreWebView2_8>() {
+            let _ = w8.SetIsMuted(muted);
+        }
     }
 }
 
