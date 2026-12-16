@@ -87,7 +87,8 @@ fn browser_args() -> String {
         "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
          --renderer-process-limit=3 \
          --disable-background-networking --disable-component-update --disable-sync \
-         --js-flags=--max-old-space-size=768",
+         --js-flags=--max-old-space-size=768 \
+         --enable-features=IntensiveWakeUpThrottling:grace_period_seconds/10,ThrottleDisplayNoneAndVisibilityHiddenCrossOriginIframes",
     );
     // "Block all autoplay" also stops muted videos; otherwise only ones with sound.
     a.push_str(if BLOCK_AUTOPLAY.load(std::sync::atomic::Ordering::Relaxed) {
@@ -95,6 +96,12 @@ fn browser_args() -> String {
     } else {
         " --autoplay-policy=document-user-activation-required"
     });
+    // Test hook: WRISP_CDP_PORT opens the DevTools protocol on localhost.
+    if let Ok(port) = std::env::var("WRISP_CDP_PORT") {
+        if port.parse::<u16>().is_ok() {
+            a.push_str(&format!(" --remote-debugging-port={port} --remote-allow-origins=*"));
+        }
+    }
     // Diagnostic switch: WRISP_LOWEND=1 turns Chromium's low-end device mode on.
     if std::env::var_os("WRISP_LOWEND").is_some() {
         a.push_str(" --enable-low-end-device-mode");
@@ -305,6 +312,11 @@ struct App {
 fn host_of(url: &str) -> &str {
     let rest = url.strip_prefix("http://").or_else(|| url.strip_prefix("https://")).unwrap_or("");
     rest.split(['/', '?', '#', ':']).next().unwrap_or("")
+}
+
+/// The start page and WRisp's own pages (not web pages).
+fn is_builtin(url: &str) -> bool {
+    url.is_empty() || page_of(url).is_some()
 }
 
 fn is_openable(url: &str) -> bool {
@@ -640,6 +652,11 @@ impl App {
             if let Some(v) = &prev.view {
                 let _ = v.set_visible(false);
             }
+            // Built-in pages and the start page rebuild in a blink: free them at once.
+            if prev.id != id && is_builtin(&prev.url) {
+                prev.view = None;
+                prev.nap = false;
+            }
             prev.last_active = Instant::now();
         }
         self.active = id;
@@ -897,7 +914,7 @@ impl App {
             .iter()
             .map(|t| {
                 let marked = self.bookmarks.iter().any(|b| b.url == t.url);
-                serde_json::json!({ "id": t.id, "url": t.url, "title": t.title, "asleep": t.view.is_none(), "nap": t.nap, "bookmarked": marked, "private": t.private, "pinned": t.pinned, "muted": self.is_muted(&t.url), "icon": t.favicon, "zoom": t.zoom })
+                serde_json::json!({ "id": t.id, "url": t.url, "title": t.title, "asleep": t.view.is_none() && !is_builtin(&t.url), "nap": t.nap, "bookmarked": marked, "private": t.private, "pinned": t.pinned, "muted": self.is_muted(&t.url), "icon": t.favicon, "zoom": t.zoom })
             })
             .collect();
         let state = serde_json::json!({ "tabs": tabs, "active": self.active });

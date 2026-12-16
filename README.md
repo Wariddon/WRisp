@@ -112,3 +112,9 @@ Settings > Appearance: dark or light theme (applies at once; websites that suppo
 
 ## v0.11.0
 Right-click a tab (like Chrome): New tab to the right, Reload, Duplicate, Pin/Unpin (pinned tabs show only their icon and are restored), Mute site, Close, Close other tabs, Close tabs to the right, Reopen closed tab. Native menus follow the light/dark theme.
+
+## v0.12.0
+- Settings, History, Bookmarks and the start page are freed as soon as you switch away (2 fewer processes in the test with 3 pages visited).
+- About 40 more tracker and analytics hosts blocked.
+- Background tabs: timers wake at most once a minute after 10 s hidden; hidden ad frames are throttled.
+- Start page credit: Created with AI and version.
